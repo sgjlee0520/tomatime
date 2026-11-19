@@ -10,13 +10,18 @@ struct ContentView: View {
     @AppStorage("display", store: appGroup) private var style = DisplayStyle.numbers
     @AppStorage("restMinutes", store: appGroup) private var rest = 5.0
     @State private var custom = false  // the break dial is open
+    @State private var calendar = false
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             let s = model.state
             let done = s.running && (s.endAt ?? 0) <= ctx.date.timeIntervalSince1970
             VStack(spacing: 22) {
-                Spacer(minLength: 8)
+                HStack {
+                    Spacer()
+                    Button { calendar = true } label: { Image(systemName: "calendar").font(.title2) }
+                        .accessibilityLabel("Tomato Calendar")
+                }
                 if done && s.phase == .focus && custom {
                     BreakDial(minutes: $rest).frame(width: 240, height: 240)
                 } else if style == .clock {
@@ -56,6 +61,7 @@ struct ContentView: View {
             .padding(.bottom, 12)
             .onChange(of: s.endAt) { custom = false }
         }
+        .sheet(isPresented: $calendar) { CalendarScreen() }
     }
 
     // 5 / 10 / 15 start right away; Custom opens the dial.
