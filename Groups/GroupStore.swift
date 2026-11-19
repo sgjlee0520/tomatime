@@ -183,6 +183,37 @@ private func isDenied(_ e: Error) -> Bool { (e as NSError).code == FirestoreErro
 
     func signOut() throws { try Auth.auth().signOut() }  // the state listener clears everything
 
+    var isAnonymous: Bool { Auth.auth().currentUser?.isAnonymous == true }
+
+    // An invite-code account (made by the direct download, whose App Store copy then inherits it) gets Sign in with
+    // Apple added to it: the same uid, so name, groups and minutes stay, and the iPhone/Watch sign in to it too.
+    // If that Apple ID already made an account with no groups (e.g. signed in on the iPhone first), that empty one is
+    // deleted and Apple is asked once more. One with groups of its own is left alone (GroupError.appleInUse).
+    func connectApple(anchor: NSWindow) async throws {
+        let auth = Auth.auth()
+        guard let anon = auth.currentUser, anon.isAnonymous else { throw GroupError.notSignedIn }
+        try await online()
+        let (credential, _) = try await appleCredential(anchor: anchor)
+        do {
+            _ = try await withTimeout { try await anon.link(with: credential) }
+            return changed()
+        } catch let e as NSError where e.code == AuthErrorCode.credentialAlreadyInUse.rawValue {
+            guard let taken = e.userInfo[AuthErrorUserInfoUpdatedCredentialKey] as? AuthCredential else { throw e }
+            // Briefly that Apple account (to see its groups), then straight back: the anonymous account can't be
+            // signed in to again, only kept as this User object.
+            let apple = try await withTimeout { try await auth.signIn(with: taken) }.user
+            let busy = try? await withTimeout {
+                try await self.db.collection("groups").whereField("memberUIDs", arrayContains: apple.uid).getDocuments()
+            }
+            if busy?.isEmpty == true { try? await withTimeout { try await apple.delete() } }
+            try await auth.updateCurrentUser(anon)
+            guard busy?.isEmpty == true else { throw GroupError.appleInUse }
+        }
+        let (again, _) = try await appleCredential(anchor: anchor)
+        _ = try await withTimeout { try await anon.link(with: again) }
+        changed()
+    }
+
     // App Store 5.1.1(v): leaves every group, deletes the display name and the account, and revokes Tomatime's
     // Sign in with Apple token. Deleting needs a recent sign-in, so it asks Apple again (that also gives the code).
     func deleteAccount(anchor: NSWindow) async throws {

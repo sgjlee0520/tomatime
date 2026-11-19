@@ -339,6 +339,9 @@ extension App {
         let mi = NSMenuItem(title: "Groups", action: nil, keyEquivalent: "")
         let sub = NSMenu()
         if !store.signedIn, !codeSignIn { sub.addItem(groupItem("Sign in with Apple…", #selector(signInTapped))) }
+        if store.signedIn, store.isAnonymous, !codeSignIn {  // an invite-code account from the direct download
+            sub.addItem(groupItem("Sign in with Apple to Sync Your iPhone…", #selector(connectAppleTapped)))
+        }
         sub.addItem(groupItem("New Group…", #selector(newGroupTapped)))
         sub.addItem(groupItem("Join with Code…", #selector(joinCodeTapped)))
         if store.signedIn { sub.addItem(groupItem(store.myName.map { "Change My Name (\($0))…" } ?? "Set My Name…", #selector(changeNameTapped))) }
@@ -470,6 +473,16 @@ extension App {
     }
 
     @objc func signInTapped() { groupTask { try await self.readyForGroups() } }
+
+    @objc func connectAppleTapped() {
+        groupTask {
+            try await SignInPrompt.run("Sync with your iPhone", """
+                Sign in with Apple to use this account on your iPhone and Apple Watch too. Your name, your groups \
+                and all your minutes stay as they are. Then sign in with the same Apple ID in Tomatime on your iPhone.
+                """, button: .continue) { try await self.store.connectApple(anchor: $0) }
+            self.tell("Signed in with Apple", "Now open Tomatime on your iPhone and tap Sign in with Apple.")
+        }
+    }
 
     @objc func signOutTapped() {
         leaveGroupTomato()

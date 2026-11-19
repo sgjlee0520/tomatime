@@ -302,7 +302,7 @@ func session(data: [String: Any]) -> GroupSession? {
 }
 
 enum GroupError: LocalizedError {
-    case offline, notSignedIn, noSuchCode, full, notAllowed, busy
+    case offline, notSignedIn, noSuchCode, full, notAllowed, busy, appleInUse
     var errorDescription: String? {
         switch self {
         case .offline: "Couldn't reach Tomatime Groups. Check your connection."
@@ -311,6 +311,7 @@ enum GroupError: LocalizedError {
         case .full: "This group is full (6 people)."
         case .notAllowed: "You can't do that in this group."
         case .busy: "A group tomato or group break is already on in this group. Join it from the menu."
+        case .appleInUse: "This Apple ID already has its own Tomatime Groups account with groups. Nothing was changed."
         }
     }
 }
