@@ -262,6 +262,11 @@ func tomato(_ color: NSColor, size s: CGFloat) -> NSImage {
 // needing macOS to bring this menu-bar app to the front, which it may refuse.
 final class OverlayWindow: NSPanel {
     override var canBecomeKey: Bool { true }  // borderless windows refuse key by default
+    var onDigit: ((Int) -> Void)?  // the tomato-done screen: 1-9 = that many more minutes
+    override func keyDown(with e: NSEvent) {
+        if let onDigit, let n = e.charactersIgnoringModifiers.flatMap(Int.init), (1...9).contains(n) { onDigit(n) }
+        else { super.keyDown(with: e) }
+    }
 }
 
 @MainActor final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -636,12 +641,15 @@ final class OverlayWindow: NSPanel {
         run(minutes * unit)
     }
 
-    @objc func oneMore() {
+    @objc func oneMore() { moreMinutes(1) }
+
+    func moreMinutes(_ n: Int) {
+        guard focused + Double(n) <= maxFocusMinutes else { return NSSound.beep() }
         leaveGroupTomato()
         exam = nil
         closeOverlay()
-        focused += 1
-        run(unit)
+        focused += Double(n)
+        run(unit * Double(n))
     }
 
     func render() {
@@ -730,7 +738,10 @@ final class OverlayWindow: NSPanel {
                               color: inGroup ? NSColor(white: 1, alpha: 0.2) : .controlAccentColor)
             if !inGroup { next.keyEquivalent = "\r" }
             var others = [button("5 min break", #selector(break5)), button("10 min break", #selector(break10))]
-            if canExtend { others.append(button("1 more minute", #selector(oneMore))) }
+            if canExtend {
+                others.append(button("1 more minute", #selector(oneMore)))
+                if examScreen == nil { w.onDigit = { [weak self] in self?.moreMinutes($0) } }
+            }
             let done = button("End session", #selector(resetTapped))  // no break: back to a fresh tomato, not started
             done.keyEquivalent = "\u{1b}"  // Esc
             others.append(done)
@@ -767,6 +778,12 @@ final class OverlayWindow: NSPanel {
                 }
                 rows = [NSStackView(views: buttons)]
                 rows[0].spacing = 16
+            }
+            if w.onDigit != nil {
+                let hint = NSTextField(labelWithString: "Press 1–9 for that many more minutes")
+                hint.font = .systemFont(ofSize: 13)
+                hint.textColor = NSColor(white: 1, alpha: 0.7)
+                rows.append(NSStackView(views: [hint]))
             }
             let row = NSStackView(views: rows)
             row.orientation = .vertical

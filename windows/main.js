@@ -402,7 +402,7 @@ ipcMain.handle('tomatime:done', (_e, what) => {
   return ({
     groupBreak: () => core.groupBreak(pick == null ? null : Number(pick)), break5next: () => core.startBreak(5, true),
     break10next: () => core.startBreak(10, true), break5: () => core.startBreak(5), break10: () => core.startBreak(10),
-    oneMore: () => core.oneMore(), end: () => core.resetTapped(), ok: () => ui.closeDone(),
+    oneMore: () => core.oneMore(pick == null ? 1 : Number(pick)), end: () => core.resetTapped(), ok: () => ui.closeDone(),
   })[name]?.();
 });
 

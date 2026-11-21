@@ -200,12 +200,13 @@ export class Core {
     this.run(minutes * this.unit);
   }
 
-  oneMore() {
+  oneMore(n = 1) {  // the done screen's button, or keys 1-9 for that many more minutes
+    if (!(n >= 1 && n <= 9) || this.focused + n > maxFocusMinutes) return;
     this.leaveGroupTomato();
     this.exam = null;
     this.ui.closeDone();
-    this.focused += 1;
-    this.run(this.unit);
+    this.focused += n;
+    this.run(n * this.unit);
   }
 
   resetTapped() {

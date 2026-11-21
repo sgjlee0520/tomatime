@@ -9,6 +9,7 @@
 /* The tomato is done (main.swift showOverlay): a slow red glow over every display until a button is picked. */
 #glow { position: fixed; inset: 0; background: #ff3b30; opacity: .45; animation: glow .8s ease-in-out infinite alternate; }
 @keyframes glow { from { opacity: .2; } to { opacity: .6; } }  /* well under 3 flashes a second */
+.hint { margin: 4px 0 0; font-size: 13px; color: rgba(255,255,255,.7); }
 @media (prefers-reduced-motion: reduce) { #glow { animation: none; } }
 #card {
   position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center;
@@ -38,6 +39,7 @@ h1 { font-size: 40px; font-weight: 700; margin: 0; }
     <div id="exam" hidden><button class="pill go" id="ok"></button><button class="pill" data-pick="end" id="leave"></button></div>
     <div><button class="pill" data-pick="break5next" id="next">5 min break, then next session</button><button class="pill" data-pick="break10next">10 min break, then next session</button></div>
     <div><button class="pill" data-pick="break5">5 min break</button><button class="pill" data-pick="break10">10 min break</button><button class="pill" data-pick="oneMore" id="more">1 more minute</button><button class="pill" data-pick="end">End session</button></div>
+    <p id="hint" class="hint">Press 1–9 for that many more minutes</p>
   </div>
 </div>
 <script>
@@ -49,7 +51,7 @@ $('title').textContent = exam?.title ?? `${d.tierName} tomato done!`;
 $('sub').textContent = exam?.sub ?? `You focused ${d.focused} min · ${d.today}`;
 $('group').textContent = `${d.groupBreak ?? 10} min break, then next group tomato`;
 $('together').hidden = $('picks').hidden = !d.inGroup;
-$('more').hidden = !d.canExtend;
+$('more').hidden = $('hint').hidden = !d.canExtend || !!exam;
 if (!d.inGroup) $('next').classList.add('go');
 const pick = (what) => tomatime.invoke('done', what);
 // Exam mode: nothing to choose. Its break has already started (OK), or it's all done (Done = a fresh tomato).
@@ -66,6 +68,7 @@ for (const b of document.querySelectorAll('[data-pick]')) b.onclick = () => pick
 onkeydown = (e) => {
   if (e.key === 'Enter' && !e.target.closest?.('button')) pick(exam ? ok : d.inGroup ? 'groupBreak' : 'break5next');
   if (e.key === 'Escape') pick(exam && !exam.leave ? ok : 'end');
+  if (!exam && d.canExtend && /^[1-9]$/.test(e.key)) pick(`oneMore:${e.key}`);
 };
 </script>
 </body>
