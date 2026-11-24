@@ -33,6 +33,8 @@ On Apple Watch, swipe between the red clock, the buttons and the time. Tap to pa
 
 Have Tomatime on your Mac too? Sign in with Apple and your Mac, iPhone and Apple Watch follow one timer: start, pause or stop on any of them and the others follow.
 
+Tomato Calendar: tap the calendar button to see each day's focus minutes from your Macs, and a tab for each of your groups with everyone's minutes and this week's ranking.
+
 No ads. No tracking. Without signing in, everything stays on your device."""
 
 PROMO = "Pick a tomato, focus, then actually take the break. Your iPhone, Apple Watch and Mac follow one timer."
@@ -44,11 +46,15 @@ The Apple Watch app is included: pick a tomato from the list; while it runs, swi
 
 Sign in with Apple is optional. It syncs this timer with the same person's Tomatime for Mac and Apple Watch through our server (Google Firebase); push notifications update the Lock Screen countdown. Account > Delete Account... (shown when signed in) deletes the account and its data and revokes Sign in with Apple, all inside the app.
 
-The bottom switch picks how the countdown looks: Numbers or Red clock."""
+The bottom switch picks how the countdown looks: Numbers or Red clock.
+
+New in 1.2.3: the calendar button (top right) opens the Tomato Calendar. It only reads minutes counted by Tomatime for Mac on the same iCloud account (and, when signed in, the user's groups), so on a fresh device it shows an empty month."""
+
+WHATS_NEW = """• Tomato Calendar: tap the calendar button to see each day's focus minutes from your Mac, plus a tab for each of your groups with everyone's minutes and this week's ranking."""
 
 if "--text" in sys.argv:
     api("PATCH", f"/v1/appStoreVersionLocalizations/{LOC}", {"data": {"type": "appStoreVersionLocalizations", "id": LOC,
-        "attributes": {"description": DESCRIPTION, "promotionalText": PROMO, "keywords": KEYWORDS}}})
+        "attributes": {"description": DESCRIPTION, "promotionalText": PROMO, "keywords": KEYWORDS, "whatsNew": WHATS_NEW}}})
     review = api("GET", f"/v1/appStoreVersions/{VERSION}/appStoreReviewDetail")["data"]
     api("PATCH", f"/v1/appStoreReviewDetails/{review['id']}", {"data": {"type": "appStoreReviewDetails", "id": review["id"],
         "attributes": {"notes": NOTES, "demoAccountRequired": False}}})

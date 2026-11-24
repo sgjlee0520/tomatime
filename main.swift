@@ -274,6 +274,14 @@ final class OverlayWindow: NSPanel {
     let toggleItem = NSMenuItem(title: "Start", action: #selector(toggle), keyEquivalent: "")
     let loginItem = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
     let todayItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")  // no action = shown as info
+    // Two looks: the War Room Version (big countdown numbers, pulsing red screen) and the Cutesy Version
+    // (no countdown numbers, a cute waterfall when time's up).
+    let warRoomItem = NSMenuItem(title: "War Room Version", action: #selector(pickLook), keyEquivalent: "")
+    let cutesyItem = NSMenuItem(title: "Cutesy Version", action: #selector(pickLook), keyEquivalent: "")
+    // Off by default: when a solo break ends, a "Break's over!" screen like the time's-up one (red or waterfall).
+    let breakScreenItem = NSMenuItem(title: "Time's Up Screen After Breaks Too", action: #selector(toggleBreakScreen), keyEquivalent: "")
+    var breakScreen: Bool { UserDefaults.standard.bool(forKey: "breakScreen") }
+    var gentle: Bool { UserDefaults.standard.bool(forKey: "cutesy") || CommandLine.arguments.contains("--cutesy-demo") }
     var lastCount = Date()  // when focus time was last added to today's tally
     let calendarView = CalendarView()
     var calendarWindow: NSWindow?
@@ -314,6 +322,12 @@ final class OverlayWindow: NSPanel {
             overlayShots(CommandLine.arguments[i + 1])
             exit(0)
         }
+        if CommandLine.arguments.contains("--cutesy-demo") {  // the Cutesy end-of-tomato screen for 20 s, then quit
+            focused = 25
+            showOverlay()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { exit(0) }
+            return
+        }
         if CommandLine.arguments.contains("--rest-demo") {  // the last minute of a break, then quit
             rest = RestCountdown(endAt: Date() + Double(restCountdownSeconds), last: 1)
             DispatchQueue.main.asyncAfter(deadline: .now() + Double(restCountdownSeconds + 2)) { exit(0) }
@@ -339,6 +353,12 @@ final class OverlayWindow: NSPanel {
         menu.addItem(NSMenuItem(title: "Tomato Calendar…", action: #selector(showCalendar), keyEquivalent: ""))
         menu.addItem(.separator())
         menu.addItem(toggleItem)
+        let breakFirst = NSMenuItem(title: "Start With a Break", action: nil, keyEquivalent: "")
+        breakFirst.submenu = NSMenu()
+        for (title, action) in [("5 min break, then tomato", #selector(break5ThenNext)), ("10 min break, then tomato", #selector(break10ThenNext))] {
+            breakFirst.submenu?.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+        menu.addItem(breakFirst)
         menu.addItem(NSMenuItem(title: "Reset", action: #selector(resetTapped), keyEquivalent: ""))
         menu.addItem(.separator())
         for (i, t) in tiers.enumerated() {
@@ -354,6 +374,12 @@ final class OverlayWindow: NSPanel {
         examItem.submenu?.addItem(NSMenuItem(title: "Change the Plan…", action: #selector(editExam), keyEquivalent: ""))
         examItem.submenu?.items.forEach { $0.target = self }
         menu.addItem(examItem)
+        menu.addItem(.separator())
+        cutesyItem.tag = 1
+        menu.addItem(warRoomItem)
+        menu.addItem(cutesyItem)
+        menu.addItem(breakScreenItem)
+        showLook()
         menu.addItem(.separator())
         menu.addItem(loginItem)
         menu.items.forEach { $0.target = self }
@@ -401,6 +427,29 @@ final class OverlayWindow: NSPanel {
         NSApp.activate()
         calendarWindow?.makeKeyAndOrderFront(nil)
         calendarWindow?.orderFrontRegardless()  // in case macOS declines to bring this menu-bar app forward
+    }
+
+    @objc func pickLook(_ sender: NSMenuItem) {
+        UserDefaults.standard.set(sender.tag == 1, forKey: "cutesy")
+        showLook()
+        updateRestCountdown()
+    }
+    func showLook() {
+        warRoomItem.state = gentle ? .off : .on
+        cutesyItem.state = gentle ? .on : .off
+        breakScreenItem.state = breakScreen ? .on : .off
+    }
+    @objc func toggleBreakScreen() {
+        UserDefaults.standard.set(!breakScreen, forKey: "breakScreen")
+        showLook()
+    }
+    @objc func startFromBreakScreen() {
+        closeOverlay()
+        if end == nil { run(left) }
+    }
+    func breakOverScreen(started: Bool) -> ExamScreen {
+        started ? ("Break's over!", "Your next \(tier.name) tomato has started.", "OK", #selector(dismissOverlay), "Stop")
+                : ("Break's over!", "Ready for a \(tier.name) tomato?", "Start", #selector(startFromBreakScreen), "Not now")
     }
 
     @objc func toggleLogin() {
@@ -459,6 +508,7 @@ final class OverlayWindow: NSPanel {
         if onBreak {
             NSSound(named: "Hero")?.play()
             let next = autoNext
+            let solo = exam == nil && group.gid == nil  // Exam mode and groups carry on by themselves
             exam?.block += 1  // Exam mode: on to its next tomato
             // A break my other Mac or PC started ends there too, and that one says what's next: an "idle" from
             // here could land after its next tomato and stop it.
@@ -466,6 +516,7 @@ final class OverlayWindow: NSPanel {
             reset()
             applyingRemote = false
             if next { run(left) }
+            if solo && breakScreen { showOverlay(exam: breakOverScreen(started: next)) }
         } else {
             NSSound(named: "Glass")?.play()
             render()
@@ -568,6 +619,11 @@ final class OverlayWindow: NSPanel {
         showOverlay(exam: examBreakScreen(1, 4, 8, 60)); shoot("exam-break")
         showOverlay(exam: examBreakScreen(3, 4, 20, 45)); shoot("exam-long-break")
         showOverlay(exam: examDoneScreen()); shoot("exam-done")
+        showOverlay(exam: breakOverScreen(started: true)); shoot("break-over")
+        UserDefaults.standard.set(true, forKey: "cutesy")
+        showOverlay(); shoot("cutesy")
+        showOverlay(exam: breakOverScreen(started: false)); shoot("cutesy-break-over")
+        UserDefaults.standard.removeObject(forKey: "cutesy")
     }
 
     @objc func dismissOverlay() { closeOverlay() }
@@ -677,7 +733,7 @@ final class OverlayWindow: NSPanel {
     // The last minute of a break that starts the next tomato counts down on screen (RestCountdown).
     func updateRestCountdown() {
         let last = group.gid != nil ? countdownSeconds + 1 : 1
-        if onBreak, autoNext || group.gid != nil, let end, end.timeIntervalSinceNow <= Double(restCountdownSeconds),
+        if !gentle, onBreak, autoNext || group.gid != nil, let end, end.timeIntervalSinceNow <= Double(restCountdownSeconds),
            end.timeIntervalSinceNow > Double(last - 1) {
             if rest?.endAt != end {
                 rest?.close()
@@ -713,7 +769,10 @@ final class OverlayWindow: NSPanel {
             glow.wantsLayer = true
             glow.layer?.backgroundColor = NSColor.systemRed.cgColor
             glow.layer?.opacity = 0.45
-            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            if gentle {
+                glow.layer?.backgroundColor = nil
+                waterfall(glow.layer!, size: screen.frame.size, scale: screen.backingScaleFactor)
+            } else if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 // slow fade, well under the 3-flashes-per-second seizure threshold
                 let pulse = CABasicAnimation(keyPath: "opacity")
                 pulse.fromValue = 0.2
@@ -800,6 +859,31 @@ final class OverlayWindow: NSPanel {
 
             content.addSubview(glow)
             content.addSubview(card)
+            if gentle {
+                card.layer?.backgroundColor = NSColor(red: 0.91, green: 0.42, blue: 0.62, alpha: 0.95).cgColor
+                card.layer?.cornerRadius = 40
+                func pinkAccent(_ v: NSView) {  // the blue Return button turns hot pink
+                    if v.layer?.backgroundColor == NSColor.controlAccentColor.cgColor {
+                        v.layer?.backgroundColor = NSColor(red: 0.85, green: 0.16, blue: 0.48, alpha: 1).cgColor
+                    }
+                    v.subviews.forEach(pinkAccent)
+                }
+                pinkAccent(card)
+                title.font = NSFont(name: "ChalkboardSE-Bold", size: 34) ?? title.font
+                let letters = bouncyLetters("time is up!", fontSize: min(110, screen.frame.height * 0.11),
+                                            drop: screen.frame.height)
+                content.addSubview(letters)
+                NSLayoutConstraint.activate([
+                    letters.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+                    letters.bottomAnchor.constraint(equalTo: card.topAnchor, constant: -24),
+                ])
+                if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && !CommandLine.arguments.contains("--overlay-shots") {
+                    card.alphaValue = 0  // the buttons arrive once the letters have landed
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                        NSAnimationContext.runAnimationGroup { $0.duration = 0.6; card.animator().alphaValue = 1 }
+                    }
+                }
+            }
             NSLayoutConstraint.activate([
                 card.centerXAnchor.constraint(equalTo: content.centerXAnchor),
                 card.centerYAnchor.constraint(equalTo: content.centerYAnchor),
@@ -822,6 +906,97 @@ final class OverlayWindow: NSPanel {
     func button(_ title: String, _ action: Selector, color: NSColor = NSColor(white: 1, alpha: 0.2)) -> NSButton {
         pillButton(title, target: self, action: action, color: color)
     }
+}
+
+// The Cutesy Version's end of a tomato: a pink waterfall pours from the top of the screen to the bottom and keeps
+// splashing droplets and little stars, instead of the pulsing red.
+func waterfall(_ layer: CALayer, size: CGSize, scale: CGFloat) {
+    let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    let water = CAGradientLayer()
+    water.colors = [NSColor(red: 1, green: 0.72, blue: 0.84, alpha: 0.8).cgColor,
+                    NSColor(red: 1, green: 0.84, blue: 0.78, alpha: 0.65).cgColor]
+    water.anchorPoint = CGPoint(x: 0.5, y: 1)  // grows downward from the top edge
+    water.bounds = CGRect(origin: .zero, size: size)
+    water.position = CGPoint(x: size.width / 2, y: size.height)
+    layer.addSublayer(water)
+    if !still {
+        let pour = CABasicAnimation(keyPath: "bounds.size.height")
+        pour.fromValue = 0
+        pour.toValue = size.height
+        pour.duration = 1.6
+        pour.timingFunction = CAMediaTimingFunction(name: .easeIn)  // speeds up like falling water
+        water.add(pour, forKey: "pour")
+    }
+    let dot = { (color: NSColor, d: CGFloat, star: Bool) -> CGImage? in
+        let img = NSImage(size: CGSize(width: d, height: d), flipped: false) { r in
+            color.setFill()
+            if star {
+                let p = NSBezierPath()
+                for i in 0..<10 {
+                    let a = CGFloat(i) * .pi / 5 + .pi / 2, rad = i % 2 == 0 ? d / 2 : d / 5
+                    let pt = CGPoint(x: r.midX + cos(a) * rad, y: r.midY + sin(a) * rad)
+                    i == 0 ? p.move(to: pt) : p.line(to: pt)
+                }
+                p.close(); p.fill()
+            } else { NSBezierPath(ovalIn: r).fill() }
+            return true
+        }
+        return img.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }
+    let drops = CAEmitterLayer()
+    drops.emitterShape = .line
+    drops.emitterPosition = CGPoint(x: size.width / 2, y: size.height + 20)
+    drops.emitterSize = CGSize(width: size.width, height: 1)
+    drops.frame = CGRect(origin: .zero, size: size)
+    let colors: [NSColor] = [.white, NSColor(red: 1, green: 0.6, blue: 0.78, alpha: 1), .systemPink, .systemYellow]
+    drops.emitterCells = colors.enumerated().map { i, c in
+        let cell = CAEmitterCell()
+        cell.contents = dot(c, 24, i >= 2)
+        cell.birthRate = still ? 0 : (i < 2 ? 40 : 6)
+        cell.lifetime = Float(size.height / 300) + 1
+        cell.velocity = 350
+        cell.velocityRange = 150
+        cell.emissionLongitude = -.pi / 2  // straight down
+        cell.yAcceleration = -400
+        cell.scale = 0.5
+        cell.scaleRange = 0.3
+        cell.spin = i >= 2 ? 2 : 0
+        cell.spinRange = 3
+        return cell
+    }
+    layer.addSublayer(drops)
+}
+
+// "time is up!" in round rainbow letters that each fall from the top of the screen and bounce into place.
+func bouncyLetters(_ text: String, fontSize: CGFloat, drop: CGFloat) -> NSStackView {
+    let font = NSFont(name: "ChalkboardSE-Bold", size: fontSize) ?? .boldSystemFont(ofSize: fontSize)
+    let rainbow: [NSColor] = [.systemPink, .systemOrange, .systemYellow, .systemGreen, .systemTeal, .systemPurple]
+    let shadow = NSShadow()
+    shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
+    shadow.shadowOffset = NSSize(width: 0, height: -4)
+    shadow.shadowBlurRadius = 6
+    let row = NSStackView(views: text.enumerated().map { i, ch in
+        let l = NSTextField(labelWithAttributedString: NSAttributedString(string: String(ch), attributes: [
+            .font: font, .foregroundColor: rainbow[i % rainbow.count], .shadow: shadow,
+            .strokeColor: NSColor.white, .strokeWidth: -3]))
+        l.wantsLayer = true
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let fall = CASpringAnimation(keyPath: "transform.translation.y")
+            fall.fromValue = drop
+            fall.toValue = 0
+            fall.damping = 9
+            fall.initialVelocity = -5
+            fall.duration = fall.settlingDuration
+            fall.beginTime = CACurrentMediaTime() + 0.25 + Double(i) * 0.09
+            fall.fillMode = .backwards  // waits up above until its turn
+            l.layer?.add(fall, forKey: "fall")
+        }
+        return l
+    })
+    row.spacing = 2
+    row.translatesAutoresizingMaskIntoConstraints = false
+    row.setAccessibilityLabel(text)
+    return row
 }
 
 // Self-drawn pill buttons for the red screen and the group countdown.
