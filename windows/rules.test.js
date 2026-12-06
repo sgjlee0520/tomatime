@@ -89,6 +89,15 @@ test('session phase, start rule, menu line', () => {
   assert.deepEqual(menu(groupBreak, 'a', 'macA', true, t0), { kind: 'onBreak', m: 8 });
   assert.deepEqual(menu(groupBreak, 'b', 'macB', false, t0 + 475_000), { kind: 'starting' });
   assert.deepEqual(menu(gs(t0 - 30 * min), 'b', 'macB', false, t0), { kind: 'start' });
+
+  // joinableFriends: a friend's own tomato can be joined late; this group's group tomato has its own Join line
+  const solo = mk('m', focus(t0 + 10 * min)), inIt = mk('n', { ...focus(t0 + 10 * min), sessionID: 's' });
+  const resting = mk('r', { ...idle, state: 'break', minutes: 10, endsAt: t0 + 10 * min });
+  const friends = group([mk('me', focus(t0 + 5 * min)), solo, inIt, resting, mk('o', focus(t0 - 1000))]);
+  assert.deepEqual(R.joinableFriends(friends, running, 'me', null, t0).map((m) => m.uid), ['m']);
+  assert.deepEqual(R.joinableFriends(friends, null, 'me', null, t0).map((m) => m.uid), ['m', 'n']);
+  assert.deepEqual(R.joinableFriends(friends, running, 'me', t0 + 10 * min + 1000, t0), []);
+  assert.ok(R.minutesLeft(solo, t0) === 10 && R.minutesLeft(solo, t0 + 599_000) === 1);
 });
 
 test('countdown mode: what this PC shows', () => {

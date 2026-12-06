@@ -5,7 +5,7 @@
 // --emulator --fast --selftest: click through the real windows (kept hidden) against the emulators, then quit 0 or 1.
 //   With --visible --snap=<folder> (the Windows test machine): windows are shown and the screen is photographed.
 import { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, dialog, clipboard, shell, screen, powerMonitor,
-  safeStorage, desktopCapturer } from 'electron';
+  powerSaveBlocker, safeStorage, desktopCapturer } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -14,7 +14,8 @@ import { Core, tomatoText } from './core.js';
 import { tomatoBitmap, iconText } from './icon.js';
 import { signInURL, waitForToken, newNonce } from './apple.js';
 import { tiers, maxFocusMinutes, maxGroupSize, GroupError, normalizeCode, clock, effectiveState, statusText,
-  friendsFocusing, sessionMenu, weeklyRanking, nextTomato, examTomatoes, examText, examName, parseExamPlan, recommendedExamPlan } from './rules.js';
+  friendsFocusing, sessionMenu, weeklyRanking, nextTomato, examTomatoes, examText, examName, parseExamPlan, recommendedExamPlan,
+  joinableFriends, minutesLeft } from './rules.js';
 
 const here = import.meta.dirname, flag = (name) => process.argv.includes(name);
 const emulator = flag('--emulator'), fast = flag('--fast');
@@ -68,8 +69,13 @@ const ui = {
   showCountdown(info) { closeAll(countdownWins); showing = info; countdownWins = overlays('countdown.html', info); },
   countdownNames: (joined, waiting) => tellAll(countdownWins, 'names', { joined, waiting }),
   closeCountdown() { closeAll(countdownWins); countdownWins = []; showing = null; },
+  // ponytail: keeps the PC awake but can't turn a dark display back on (Electron has no way to); add if people miss the screen
+  keepAwake(on) {
+    if (on && awake == null) awake = powerSaveBlocker.start('prevent-app-suspension');
+    if (!on && awake != null) { powerSaveBlocker.stop(awake); awake = null; }
+  },
 };
-let doneWins = [], countdownWins = [], showing = null;
+let doneWins = [], countdownWins = [], showing = null, awake = null;
 const closeAll = (wins) => wins.forEach((w) => !w.isDestroyed() && w.destroy());
 const tellAll = (wins, what, data) => wins.forEach((w) => !w.isDestroyed() && w.webContents.send('tomatime:' + what, data));
 
@@ -112,6 +118,9 @@ function menuTemplate() {
       item(core.exam ? 'Stop Exam mode' : `Start · ${examText(core.examPlan)}`, () => core.examTapped()),
       item('Change the Plan…', editExam)] },
     line,
+    // Off by default: when a solo or Exam mode break ends, a "Break's over!" screen asks "Are you ready?" (core.tick).
+    item("Time's Up Screen After Breaks Too", () => settings.set('breakScreen', !settings.get('breakScreen', false)),
+      { type: 'checkbox', checked: settings.get('breakScreen', false) }),
     item('Open at login', () => app.setLoginItemSettings({ openAtLogin: !app.getLoginItemSettings().openAtLogin }),
       { type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin, visible: app.isPackaged }),
     item('Quit', () => app.quit()),
@@ -133,6 +142,8 @@ function groupLine(g) {
     ...g.members.map((m) => info(`${icon[effectiveState(m.status, now)]} ${m.name}${m.uid === me ? ' (you)' : ''} · ${statusText(m, now)}`)),
     line,
     sessionItem(g, now),
+    ...joinableFriends(g, store.sessions[g.id], me ?? '', core.onBreak ? null : core.end, now)
+      .map((m) => item(`Join ${m.name} (${minutesLeft(m, now)} min left)`, () => core.joinFriend(g.id, m.uid))),
     item('Auto-join', () => settings.set(`autoJoin.${g.id}`, !core.autoJoins(g.id)), { type: 'checkbox', checked: core.autoJoins(g.id) }),
     ...(store.code(g.id) ? [item(`Copy invite code (${store.code(g.id)})`, () => clipboard.writeText(store.code(g.id)))] : []),
     { label: 'This week', submenu: ranking.map((r, i) => info(`${['🥇', '🥈', '🥉'][i] ?? `${i + 1}.`}  ${r.name} · ${hm(r.minutes)}`)) },
@@ -403,6 +414,7 @@ ipcMain.handle('tomatime:done', (_e, what) => {
     groupBreak: () => core.groupBreak(pick == null ? null : Number(pick)), break5next: () => core.startBreak(5, true),
     break10next: () => core.startBreak(10, true), break5: () => core.startBreak(5), break10: () => core.startBreak(10),
     oneMore: () => core.oneMore(pick == null ? 1 : Number(pick)), end: () => core.resetTapped(), ok: () => ui.closeDone(),
+    start: () => core.startFromBreakScreen(),
   })[name]?.();
 });
 
@@ -534,6 +546,8 @@ async function takeShots(dir) {
   await shot('done-group', overlay('done.html', { tierName: 'Golden', color: '#ffc21a', focused: 45, today: '90 tomato minutes today', inGroup: true, canExtend: true, groupBreak: 10 }, full, true));
   await shot('done-exam', overlay('done.html', { tierName: 'Golden', color: '#ffc21a', focused: 45, today: '', inGroup: false, canExtend: true, groupBreak: 10,
     exam: { title: 'Tomato 3 of 4 done!', sub: '20 min break, then a 45 min tomato.\nLeave your desk and walk, outside if you can. Phone stays in your pocket.', ok: 'OK', leave: 'Leave Exam mode' } }, full, true));
+  await shot('done-break-over', overlay('done.html', { tierName: 'Red', color: '#e63326', focused: 25, today: '', inGroup: false, canExtend: true,
+    exam: { title: "Break's over!", sub: 'Are you ready for a Red tomato?', ok: 'Yes', leave: 'Not now', start: true } }, full, true));
   app.exit(0);
 }
 
@@ -614,6 +628,29 @@ async function selfTest() {
   await snap('6-red-screen-group');
   await click(doneWins[0], '[data-pick="groupBreak"]');
   await until('the group break is on', () => core.onBreak && owner.sessions[gid]?.nextJoined.includes(store.uid));
+  core.resetTapped();
+
+  // Time's Up Screen After Breaks Too: a "break, then tomato" ends with "Are you ready?"; the tomato starts at Yes.
+  const menuItem = (start) => menuTemplate().flatMap((i) => [i, ...(i.submenu ?? [])]).find((i) => i.label?.startsWith(start));
+  menuItem("Time's Up Screen After Breaks Too").click();
+  await until('the menu turns the break screen on', () => settings.get('breakScreen', false) && menuItem("Time's Up Screen After Breaks Too").checked);
+  core.startBreak(1, true);  // a 1-second break, then a tomato
+  await until('break over: the screen asks, nothing starts by itself', () => doneWins.length > 0 && core.end == null && !core.onBreak);
+  await until('it says "Are you ready?" with Yes', () => js(doneWins[0], `document.getElementById('title').textContent === "Break's over!"
+    && document.getElementById('sub').textContent.startsWith('Are you ready') && document.getElementById('ok').textContent === 'Yes'`));
+  await snap('6b-break-over');
+  await click(doneWins[0], '#ok');
+  await until('Yes starts the tomato and closes the screen', () => core.end != null && !core.onBreak && doneWins.length === 0);
+  core.resetTapped();
+  menuItem("Time's Up Screen After Breaks Too").click();
+
+  // A friend on a tomato of their own: Join from the group's menu, and mine ends when theirs does.
+  const endsAt = Date.now() + 90_000;
+  owner.publish({ state: 'focus', tierName: 'Golden', minutes: 45, endsAt, sessionID: null });
+  await until('the menu offers Join Owner', () => !!menuItem('Join Owner ('));
+  menuItem('Join Owner (').click();
+  await until('joined: my tomato ends with hers', () => core.end != null && Math.abs(core.end - endsAt) < 50 && core.group.gid == null);
+  await until('the Join line goes away', () => !menuItem('Join Owner ('));
   core.resetTapped();
   if (tray) { ui.render(); ok(`tray icon is up: "${tip()}"`); await snap('7-desktop-after'); }
   console.log('SELFTEST PASSED');

@@ -44,7 +44,7 @@ h1 { font-size: 40px; font-weight: 700; margin: 0; }
 </div>
 <script>
 const $ = (id) => document.getElementById(id);
-// { tierName, color, focused, today, inGroup, canExtend, groupBreak (minutes), exam: { title, sub, ok, leave?, done? } }
+// { tierName, color, focused, today, inGroup, canExtend, groupBreak (minutes), exam: { title, sub, ok, leave?, done?, start? } }
 const d = JSON.parse(new URLSearchParams(location.search).get('d')), exam = d.exam;
 $('body').setAttribute('fill', d.color);
 $('title').textContent = exam?.title ?? `${d.tierName} tomato done!`;
@@ -55,7 +55,8 @@ $('more').hidden = $('hint').hidden = !d.canExtend || !!exam;
 if (!d.inGroup) $('next').classList.add('go');
 const pick = (what) => tomatime.invoke('done', what);
 // Exam mode: nothing to choose. Its break has already started (OK), or it's all done (Done = a fresh tomato).
-const ok = exam?.done ? 'end' : 'ok';
+// A break that ended with the break screen on: Yes starts the next tomato.
+const ok = exam?.done ? 'end' : exam?.start ? 'start' : 'ok';
 if (exam) {
   for (const row of document.querySelectorAll('.buttons > div')) row.hidden = row.id !== 'exam';
   $('ok').textContent = exam.ok;

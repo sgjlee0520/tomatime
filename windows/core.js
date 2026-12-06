@@ -1,7 +1,7 @@
 // The timer and the group tomato on this PC, ported from main.swift (App), Groups/GroupsUI.swift and
 // Groups/TimerSync.swift. It decides; main.js draws (tray, countdown, red screen). No Electron here, so
 // core.test.js can run it in plain Node.
-import { tiers, tierColor, maxFocusMinutes, countdownSeconds, groupBreakMinutes, dayKey, wholeMinutes, sessionPhase,
+import { tiers, tierColor, maxFocusMinutes, countdownSeconds, groupBreakMinutes, dayKey, wholeMinutes, sessionPhase, effectiveState,
   sessionEnd, nextRoundStart, otherDeviceHasIt, countdownMode, idleTimer, sameTimer, sameStatus, breakAfter, nextTomato,
   roundFix, canResize, tomatoName, examTomatoes, examText, examBreakText, examDoneText, examName, recommendedExamPlan } from './rules.js';
 
@@ -26,7 +26,8 @@ export class Core {
   #ticker; #lastCount = Date.now(); #applyingRemote = false; #startTimer; #advanceTimer;
 
   // settings: get(key, fallback) / set(key, value), kept between launches. ui: render(), showDone(info),
-  // closeDone(), showCountdown(info), countdownNames(joined, waiting), closeCountdown(), sound(name).
+  // closeDone(), showCountdown(info), countdownNames(joined, waiting), closeCountdown(), sound(name),
+  // keepAwake(on): no sleep while a tomato or break runs, so its end rings on time (breaks are when people walk away).
   // unit: seconds per "minute" (1 with --fast). idleSeconds(): how long since the PC was last used.
   constructor({ store, settings, ui, deviceKey, unit = 60, emulator = false, idleSeconds = () => 0 }) {
     Object.assign(this, { store, settings, ui, deviceKey, unit, emulator, idleSeconds });
@@ -69,6 +70,7 @@ export class Core {
     this.#lastCount = Date.now();
     clearInterval(this.#ticker);
     this.#ticker = setInterval(() => this.tick(), 1000);
+    this.ui.keepAwake?.(true);
     this.render();
     this.publishTimer();
   }
@@ -76,6 +78,7 @@ export class Core {
   stop() {
     clearInterval(this.#ticker);
     this.end = null;
+    this.ui.keepAwake?.(false);
     this.publishMinutes();  // on pause, finish and reset; not every second
   }
 
@@ -96,14 +99,18 @@ export class Core {
     this.left = 0;
     if (this.onBreak) {
       this.ui.sound('breakEnd');
-      const next = this.autoNext;
+      const next = this.autoNext, inGroup = this.group.gid != null;  // a group break ends in the group's own countdown
       if (this.exam) this.exam.block += 1;  // Exam mode: on to its next tomato
       // A break my other Mac or PC started ends there too, and that one says what's next: an "idle" from here
       // could land after its next tomato and stop it.
       this.#applyingRemote = !!this.shared && this.shared.by !== this.deviceKey && this.shared.by.startsWith('focus-');
       this.reset();
       this.#applyingRemote = false;
-      if (next) this.run(this.left);
+      // With the break screen on, even "break, then tomato" waits: the tomato starts at "Yes".
+      const ask = !inGroup && this.settings.get('breakScreen', false);
+      if (next && !ask) this.run(this.left);
+      if (ask) this.showDone({ title: "Break's over!", sub: `Are you ready for a ${this.tier.name} tomato?`, ok: 'Yes',
+        leave: this.exam ? 'Leave Exam mode' : 'Not now', start: true });
     } else {
       this.ui.sound('focusEnd');
       this.render();
@@ -213,6 +220,11 @@ export class Core {
     this.leaveGroupTomato();
     this.exam = null;
     this.reset();
+  }
+
+  startFromBreakScreen() {  // "Yes" on the break-over screen
+    this.ui.closeDone();
+    if (this.end == null) this.run(this.left);
   }
 
   render() {
@@ -383,11 +395,25 @@ export class Core {
 
   // Everyone in it ends at the same second; joining late gets the time left. A solo tomato's minutes so far still count.
   startGroupTomato(gid, s) {
-    const secs = (sessionEnd(s) - Date.now()) / 1000;
-    if (secs <= 1) return;
+    if (sessionEnd(s) - Date.now() <= 1000) return;
+    Object.assign(this.group, { gid, sid: s.id });
+    this.runUntil(sessionEnd(s), tomatoTier(s.tierName, s.minutes));
+  }
+
+  // A friend's own tomato (not a group tomato, so no group break after it): mine ends when theirs does.
+  joinFriend(gid, uid) {
+    const m = this.store.groups.find((g) => g.id === gid)?.members.find((x) => x.uid === uid), endAt = m?.status.endsAt;
+    if (!m || effectiveState(m.status, Date.now()) !== 'focus' || endAt == null || endAt - Date.now() <= 1000) return;
+    this.leaveGroupTomato();
+    this.runUntil(endAt, tomatoTier(m.status.tierName, m.status.minutes));
+  }
+
+  // A tomato that ends at `endAt` (ms): a group's, or a friend's own one joined late.
+  runUntil(endAt, t) {
+    const secs = (endAt - Date.now()) / 1000;
     this.countFocus();
     this.ui.closeDone();
-    Object.assign(this.group, { gid, sid: s.id, tier: tomatoTier(s.tierName, s.minutes) });
+    this.group.tier = t;
     this.exam = null;
     clearTimeout(this.#advanceTimer);
     this.onBreak = false;

@@ -43,8 +43,17 @@ export function friendsFocusing(groups, me, now) {
 // Minutes shown anywhere: whole minutes done, forgiving half a second (a finished tomato tallies a few ms short).
 export const wholeMinutes = (seconds) => Math.floor((seconds + 0.5) / 60);
 
+export const minutesLeft = (m, now) => Math.ceil(((m.status.endsAt ?? now) - now) / 60000);
+
+// Friends on a tomato of their own (not this group's group tomato: its Join line covers that) can be joined late:
+// mine then ends when theirs does. Not one mine already ends with. `myEnd`: my running tomato's end (not a break's).
+export function joinableFriends(g, s, me, myEnd, now) {
+  return g.members.filter((m) => m.uid !== me && effectiveState(m.status, now) === 'focus' && m.status.endsAt != null
+    && (m.status.sessionID == null || m.status.sessionID !== s?.id) && (myEnd == null || Math.abs(myEnd - m.status.endsAt) >= 2000));
+}
+
 export function statusText(m, now) {
-  const left = Math.ceil(((m.status.endsAt ?? now) - now) / 60000);
+  const left = minutesLeft(m, now);
   switch (effectiveState(m.status, now)) {
     case 'focus': return `${m.status.tierName} · ${left} min`;
     case 'break': return `break · ${left} min`;
