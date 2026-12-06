@@ -192,6 +192,16 @@ func group(_ members: [Member], unlocked: Bool = true) -> TomatoGroup {
         check(sessionMenu(groupBreak, me: "b", device: "macB", here: false, now: t0 + 475) == .starting, "menu: next round about to start")
         check(sessionMenu(gs(startAt: t0 - 30 * 60), me: "b", device: "macB", here: false, now: t0) == .start, "menu: over")
 
+        // joinableFriends: a friend's own tomato can be joined late; this group's group tomato has its own Join line
+        let solo = mk("m", focus(t0 + 600))
+        var inIt = mk("n", focus(t0 + 600)); inIt.status.sessionID = "s"
+        let resting = mk("r", MemberStatus(state: .rest, tierName: "", minutes: 10, endsAt: t0 + 600, sessionID: nil))
+        let friends = group([mk("me", focus(t0 + 300)), solo, inIt, resting, mk("o", focus(t0 - 1))])
+        check(joinableFriends(friends, running, me: "me", myEnd: nil, now: t0).map(\.uid) == ["m"], "join: only a friend's own tomato")
+        check(joinableFriends(friends, nil, me: "me", myEnd: nil, now: t0).map(\.uid) == ["m", "n"], "join: a group tomato I can't see")
+        check(joinableFriends(friends, running, me: "me", myEnd: t0 + 601, now: t0).isEmpty, "join: mine already ends with theirs")
+        check(minutesLeft(solo, now: t0) == 10 && minutesLeft(solo, now: t0 + 599) == 1, "join: minutes left round up")
+
         // The next group tomato can be another length: picked during the group break, or from an Exam mode plan
         var picked = groupBreak
         check(nextTomato(picked) == ("Red", 25), "next round: the same tomato again")

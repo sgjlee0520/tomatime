@@ -137,11 +137,16 @@ extension App {
     func startGroupTomato(_ gid: String, _ s: GroupSession) {
         let endAt = s.startAt + s.minutes * 60
         guard endAt.timeIntervalSinceNow > 1 else { return }
-        countFocus()
-        closeOverlay()
         group.gid = gid
         group.sid = s.id
-        group.tier = tomatoTier(s.tierName, s.minutes)
+        runUntil(endAt, tomatoTier(s.tierName, s.minutes))
+    }
+
+    // A tomato that ends at `endAt`: a group's, or a friend's own one joined late.
+    func runUntil(_ endAt: Date, _ t: Tier) {
+        countFocus()
+        closeOverlay()
+        group.tier = t
         exam = nil
         group.advanceTimer?.invalidate()
         onBreak = false
@@ -259,6 +264,9 @@ extension App {
         }
         sub.addItem(.separator())
         sub.addItem(sessionItem(g, now: now))
+        for m in joinableFriends(g, store.sessions[g.id], me: me ?? "", myEnd: onBreak ? nil : end, now: now) {
+            sub.addItem(groupItem("Join \(m.name) (\(minutesLeft(m, now: now)) min left)", #selector(joinFriendTapped), [g.id, m.uid]))
+        }
         let auto = groupItem("Auto-join", #selector(toggleAutoJoin), g.id)
         auto.state = autoJoins(g.id) ? .on : .off
         sub.addItem(auto)
@@ -420,6 +428,16 @@ extension App {
         case .running: store.setJoined(gid, sid: s.id, joined: true); startGroupTomato(gid, s)
         case .over: joinNextRound(gid, s)  // the others are on their group break
         }
+    }
+
+    // A friend's own tomato (not a group tomato, so no group break after it): mine ends when theirs does.
+    @objc func joinFriendTapped(_ sender: NSMenuItem) {
+        guard let x = sender.representedObject as? [String], x.count == 2,
+              let m = store.groups.first(where: { $0.id == x[0] })?.members.first(where: { $0.uid == x[1] }),
+              effectiveState(m.status, now: Date()) == .focus, let endAt = m.status.endsAt, endAt.timeIntervalSinceNow > 1
+        else { return }
+        leaveGroupTomato()
+        runUntil(endAt, tomatoTier(m.status.tierName, m.status.minutes))
     }
 
     @objc func toggleFriendsCount() {

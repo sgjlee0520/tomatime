@@ -86,8 +86,19 @@ func friendsFocusing(_ groups: [TomatoGroup], me: String, now: Date) -> Int {
 // second is forgiven. One rule for a person's line, the calendar squares and the ranking, so they agree.
 func wholeMinutes(_ seconds: Double) -> Int { Int((seconds + 0.5) / 60) }
 
+func minutesLeft(_ m: Member, now: Date) -> Int { Int(((m.status.endsAt ?? now).timeIntervalSince(now) / 60).rounded(.up)) }
+
+// Friends on a tomato of their own (not this group's group tomato: its Join line covers that) can be joined late:
+// mine then ends when theirs does. Not one mine already ends with. `myEnd`: my running tomato's end (not a break's).
+func joinableFriends(_ g: TomatoGroup, _ s: GroupSession?, me: String, myEnd: Date?, now: Date) -> [Member] {
+    g.members.filter { m in
+        guard m.uid != me, effectiveState(m.status, now: now) == .focus, let e = m.status.endsAt else { return false }
+        return (m.status.sessionID == nil || m.status.sessionID != s?.id) && myEnd.map { abs($0.timeIntervalSince(e)) >= 2 } ?? true
+    }
+}
+
 func statusText(_ m: Member, now: Date) -> String {
-    let left = Int(((m.status.endsAt ?? now).timeIntervalSince(now) / 60).rounded(.up))
+    let left = minutesLeft(m, now: now)
     switch effectiveState(m.status, now: now) {
     case .focus: return "\(m.status.tierName) · \(left) min"
     case .rest: return "break · \(left) min"

@@ -1,6 +1,7 @@
 // Tomatime: menu-bar tomato focus timer. Build, install, run: ./tools/run-local.sh [--fast]
 // --fast makes every "minute" one second, for testing.
 import AppKit
+import IOKit.pwr_mgt
 import ServiceManagement
 
 struct Tier { let name: String; let minutes: Double; let color: NSColor }
@@ -278,7 +279,8 @@ final class OverlayWindow: NSPanel {
     // (no countdown numbers, a cute waterfall when time's up).
     let warRoomItem = NSMenuItem(title: "War Room Version", action: #selector(pickLook), keyEquivalent: "")
     let cutesyItem = NSMenuItem(title: "Cutesy Version", action: #selector(pickLook), keyEquivalent: "")
-    // Off by default: when a solo break ends, a "Break's over!" screen like the time's-up one (red or waterfall).
+    // Off by default: when a break ends (solo or Exam mode; a group break has its countdown), a "Break's over!"
+    // screen like the time's-up one (red or waterfall) asks "Are you ready?"; the next tomato starts at "Yes".
     let breakScreenItem = NSMenuItem(title: "Time's Up Screen After Breaks Too", action: #selector(toggleBreakScreen), keyEquivalent: "")
     var breakScreen: Bool { UserDefaults.standard.bool(forKey: "breakScreen") }
     var gentle: Bool { UserDefaults.standard.bool(forKey: "cutesy") || CommandLine.arguments.contains("--cutesy-demo") }
@@ -301,6 +303,9 @@ final class OverlayWindow: NSPanel {
     var left = 0.0      // seconds remaining while paused
     var end: Date?      // set while running; wall-clock, so sleep doesn't drift it
     var timer: Timer?
+    // While a tomato or break runs the Mac doesn't idle-sleep, so its end rings on time (breaks are when people walk away).
+    var awake: NSObjectProtocol?
+    var screenOn: IOPMAssertionID = 0  // the time's-up screen turns a dark display back on
     var overlays: [NSWindow] = []
     var groupsOn = false  // Firebase configured (plist bundled, or --emulator)
     var countdown: Countdown?
@@ -447,9 +452,9 @@ final class OverlayWindow: NSPanel {
         closeOverlay()
         if end == nil { run(left) }
     }
-    func breakOverScreen(started: Bool) -> ExamScreen {
-        started ? ("Break's over!", "Your next \(tier.name) tomato has started.", "OK", #selector(dismissOverlay), "Stop")
-                : ("Break's over!", "Ready for a \(tier.name) tomato?", "Start", #selector(startFromBreakScreen), "Not now")
+    func breakOverScreen() -> ExamScreen {
+        ("Break's over!", "Are you ready for a \(tier.name) tomato?", "Yes", #selector(startFromBreakScreen),
+         exam == nil ? "Not now" : "Leave Exam mode")
     }
 
     @objc func toggleLogin() {
@@ -479,6 +484,7 @@ final class OverlayWindow: NSPanel {
         timer?.invalidate()
         timer = Timer(timeInterval: 1, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
         RunLoop.main.add(timer!, forMode: .common)  // .common keeps it ticking while the menu is open
+        awake = awake ?? ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled, reason: "A tomato or break is running")
         render()
         publishTimer()
     }
@@ -486,6 +492,8 @@ final class OverlayWindow: NSPanel {
     func stop() {
         timer?.invalidate()
         end = nil
+        if let awake { ProcessInfo.processInfo.endActivity(awake) }
+        awake = nil
         pushToCloud()  // on pause, finish and reset; not every second
         publishMinutes()
     }
@@ -508,15 +516,17 @@ final class OverlayWindow: NSPanel {
         if onBreak {
             NSSound(named: "Hero")?.play()
             let next = autoNext
-            let solo = exam == nil && group.gid == nil  // Exam mode and groups carry on by themselves
+            let inGroup = group.gid != nil  // a group break ends in the group's own countdown
             exam?.block += 1  // Exam mode: on to its next tomato
             // A break my other Mac or PC started ends there too, and that one says what's next: an "idle" from
             // here could land after its next tomato and stop it.
             applyingRemote = shared.map { $0.by != deviceKey && $0.by.hasPrefix("focus-") } ?? false
             reset()
             applyingRemote = false
-            if next { run(left) }
-            if solo && breakScreen { showOverlay(exam: breakOverScreen(started: next)) }
+            // With the break screen on, even "break, then tomato" waits: the tomato starts at "Yes".
+            let ask = !inGroup && breakScreen
+            if next && !ask { run(left) }
+            if ask { showOverlay(exam: breakOverScreen()) }
         } else {
             NSSound(named: "Glass")?.play()
             render()
@@ -619,10 +629,10 @@ final class OverlayWindow: NSPanel {
         showOverlay(exam: examBreakScreen(1, 4, 8, 60)); shoot("exam-break")
         showOverlay(exam: examBreakScreen(3, 4, 20, 45)); shoot("exam-long-break")
         showOverlay(exam: examDoneScreen()); shoot("exam-done")
-        showOverlay(exam: breakOverScreen(started: true)); shoot("break-over")
+        showOverlay(exam: breakOverScreen()); shoot("break-over")
         UserDefaults.standard.set(true, forKey: "cutesy")
         showOverlay(); shoot("cutesy")
-        showOverlay(exam: breakOverScreen(started: false)); shoot("cutesy-break-over")
+        showOverlay(exam: breakOverScreen()); shoot("cutesy-break-over")
         UserDefaults.standard.removeObject(forKey: "cutesy")
     }
 
@@ -750,6 +760,7 @@ final class OverlayWindow: NSPanel {
     // `exam`: Exam mode's screen instead (examBlockEnded).
     func showOverlay(exam screen: ExamScreen? = nil) {
         closeOverlay()
+        IOPMAssertionDeclareUserActivity("Tomatime time's up" as CFString, kIOPMUserActiveLocal, &screenOn)
         let canExtend = focused + 1 <= maxFocusMinutes
         let examScreen = screen
         overlays = NSScreen.screens.map { screen in

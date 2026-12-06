@@ -1,11 +1,11 @@
-"""Mac 1.2.5 store text + review notes (answers the 1.0 rejection, 4.3(a)). Usage: python3 tools/listing-mac.py [--push]"""
+"""Mac 1.2.6 store text + review notes (answers the 1.0 rejection, 4.3(a)). Usage: python3 tools/listing-mac.py [--push]"""
 import sys
 
 from asc import api
 
-MAC_VERSION = "4209d327-36d9-4428-a1a7-988f23247395"
-LOC = "a54ad6c1-4d9a-40f3-8529-4673d4f2f031"      # en-US
-REVIEW = "1f2ea7eb-e4ee-446d-981e-cf608f68bbee"
+MAC_VERSION = "f68107d0-6302-403c-8fbc-0cae9eaf9769"
+LOC = "6915366d-310e-4b7e-9322-fe21cc261405"      # en-US
+REVIEW = "c81d815c-afc9-4aba-9272-2605a56bad23"
 
 PROMO = ("Focus together. Start tomatoes at the same second as your study group, see who's focusing right now, "
          "and keep one timer on your Mac, iPhone and Apple Watch.")
@@ -21,6 +21,7 @@ FOCUS TOGETHER: GROUPS
 • Take the 10-minute group break together; the next group tomato starts with another countdown.
 • Want a longer one? Anyone in a group tomato can change its length for everyone, or pick a different tomato for the next round.
 • Nothing starts on your Mac unless you click Join, or turn on auto-join for that group.
+• A friend on a tomato of their own? Join it from the group's menu, and yours ends when theirs does.
 • The menu bar shows how many friends are focusing right now.
 
 ONE TIMER ON MAC, IPHONE AND APPLE WATCH
@@ -37,17 +38,17 @@ PICK A TOMATO
 • When time's up, a pulsing red screen covers every display. Pick a 5 or 10 minute break, a break that starts the next tomato by itself, or more minutes (press 1 to 9 for that many).
 • Countdowns stressful? Pick the Cutesy Version in the menu: no big countdown numbers, and a pink waterfall with bouncy "time is up!" letters instead of the red screen.
 • Start With a Break: a 5 or 10 minute break first, then your tomato starts by itself.
-• Optional: the time's-up screen when a break ends too.
+• Optional: the time's-up screen when a break ends too. It asks if you're ready, and your next tomato starts when you click Yes.
 
 Also: live countdown in the menu bar, optional Open at Login, a steady break screen with Reduce Motion.
 
 Groups and syncing use Sign in with Apple; you can delete your account in the app. Without signing in, Tomatime works offline and nothing leaves your Mac. No ads, no tracking."""
 
-NOTES = """Regarding the 4.3(a) rejection of 1.0: this is version 1.2.5, and it is not a plain timer. Its main features are Groups (several people start a tomato at the same second, see each other's live status, take breaks together, and compare minutes in a weekly ranking) and one shared timer across Mac, iPhone and Apple Watch. The iPhone and Apple Watch app is this same app record (6832374095), approved on the App Store as 1.2. All code and artwork are our own (the source is public on GitHub at sgjlee0520/tomatime).
+NOTES = """Regarding the 4.3(a) rejection of 1.0: this is version 1.2.6, and it is not a plain timer. Its main features are Groups (several people start a tomato at the same second, see each other's live status, take breaks together, and compare minutes in a weekly ranking) and one shared timer across Mac, iPhone and Apple Watch. The iPhone and Apple Watch app is this same app record (6832374095), approved on the App Store as 1.2. All code and artwork are our own (the source is public on GitHub at sgjlee0520/tomatime).
 
 Tomatime is a menu-bar app with no Dock icon. After launch, click the tomato and countdown in the menu bar (top right).
 
-Timer: pick a tomato (Green, 20 min, is the shortest) and click Start. At 0:00 a red screen covers all displays with break choices. "Cutesy Version" in the menu swaps the red screen for a pink waterfall and hides the big break countdown; "Custom tomato..." with 1 minute is the quickest way to see it. New in 1.2.5: "Start With a Break" (under Start) runs a 5 or 10 minute break, then the tomato; "Time's Up Screen After Breaks Too" shows a "Break's over!" screen when a break ends.
+Timer: pick a tomato (Green, 20 min, is the shortest) and click Start. At 0:00 a red screen covers all displays with break choices. "Cutesy Version" in the menu swaps the red screen for a pink waterfall and hides the big break countdown; "Custom tomato..." with 1 minute is the quickest way to see it. "Start With a Break" (under Start) runs a 5 or 10 minute break, then the tomato. New in 1.2.6: with "Time's Up Screen After Breaks Too" on, a "Break's over!" screen asks "Are you ready?" when a break ends, and the next tomato starts when you click Yes.
 
 Groups (Groups submenu):
 1. Groups > New Group... > Sign in with Apple, type a display name and a group name. You get an invite code; a second Apple ID can enter it under Groups > Join with Code... (up to 6 people).
@@ -55,6 +56,7 @@ Groups (Groups submenu):
 3. While a group tomato runs, its line in the group's menu can change its length for everyone in it. The red screen after it offers the group break, with the same tomato next or another one.
 4. Exam mode (in the menu, and under "Start group tomato") runs a plan of tomatoes and breaks back to back; "Exam mode > Change the Plan..." edits it.
 5. Tomato Calendar... shows each day's minutes; each group has a tab with everyone's minutes and this week's ranking.
+6. New in 1.2.6: when a member runs a tomato of their own (not a group tomato), the group's menu shows "Join <name> (N min left)"; your tomato then ends at the same second as theirs.
 
 Sync: sign in with the same Apple ID in Tomatime on iPhone; start, pause or stop on one device and the others follow.
 
@@ -62,15 +64,16 @@ Account deletion: Groups > Delete My Groups Account... deletes the account and i
 
 Our server is Google Firebase (Auth + Firestore). It stores the display name, groups, timer status and minutes."""
 
-WHATS_NEW = """• Start With a Break: in the menu under Start, take a 5 or 10 minute break first, then your tomato starts by itself.
-• New option, Time's Up Screen After Breaks Too: when a break ends, you get the time's-up screen (the red one, or the pink waterfall in the Cutesy Version)."""
+WHATS_NEW = """• Join a friend's tomato: when someone in your group is on a tomato of their own, the group's menu shows Join with their name. Your tomato then ends when theirs does.
+• Time's Up Screen After Breaks Too now asks "Are you ready?" when a break ends, in Exam mode too. Your next tomato starts when you click Yes.
+• Your Mac stays awake while a tomato or break runs, so the time's-up screen comes on time and turns a dark display back on."""
 for name, text, limit in (("whatsNew", WHATS_NEW, 4000), ("promo", PROMO, 170), ("keywords", KEYWORDS, 100), ("description", DESC, 4000), ("notes", NOTES, 4000)):
     print(f"{name}: {len(text)}/{limit}")
     assert len(text) <= limit, name
 
 if "--push" in sys.argv:
     api("PATCH", f"/v1/appStoreVersions/{MAC_VERSION}", {"data": {"type": "appStoreVersions", "id": MAC_VERSION,
-        "attributes": {"versionString": "1.2.5"}}})
+        "attributes": {"versionString": "1.2.6"}}})
     api("PATCH", f"/v1/appStoreVersionLocalizations/{LOC}", {"data": {"type": "appStoreVersionLocalizations", "id": LOC,
         "attributes": {"description": DESC, "keywords": KEYWORDS, "promotionalText": PROMO, "whatsNew": WHATS_NEW}}})
     api("PATCH", f"/v1/appStoreReviewDetails/{REVIEW}", {"data": {"type": "appStoreReviewDetails", "id": REVIEW,
