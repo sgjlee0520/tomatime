@@ -269,6 +269,7 @@ export class GroupError extends Error {
     full: 'This group is full (6 people).',
     notAllowed: "You can't do that in this group.",
     busy: 'A group tomato or group break is already on in this group. Join it from the menu.',
+    appleInUse: 'This Apple ID already has its own Tomatime Groups account with groups. Nothing was changed.',
   };
   constructor(code) { super(GroupError.text[code]); this.code = code; }
 }

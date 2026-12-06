@@ -278,4 +278,52 @@ test('"Delete my data" leaves the group and removes the name and the sign-in', a
   await until('group gone', () => owner.store.groups.length === 0);
 });
 
+test('the last minute of a break that starts a tomato counts down, in the War Room Version only', () => {
+  const d = device('rest', { unit: 60 });
+  d.core.startBreak(5, true);
+  assert.equal(d.core.restCountdown(), null, 'not yet: 5 minutes left');
+  d.core.startBreak(1, true);
+  assert.deepEqual(d.core.restCountdown(), { endAt: d.core.end, last: 1 });
+  d.settings.set('cutesy', true);
+  assert.equal(d.core.restCountdown(), null, 'the Cutesy Version has no numbers');
+  d.settings.set('cutesy', false);
+  d.core.startBreak(1);
+  assert.equal(d.core.restCountdown(), null, 'a break that starts nothing');
+  d.core.resetTapped();
+});
+
+test('Sign in with Apple to Sync: a code account keeps its uid, name and groups', async () => {
+  // The emulator takes any JSON as an Apple ID token.
+  const apple = (sub) => async () => ({ idToken: JSON.stringify({ sub: `${sub}-${run}`, email: `${sub}-${run}@fake.tomatime`, email_verified: true }),
+    rawNonce: 'nonce' });
+  const signIn = async (d, sub) => { const t = await apple(sub)(); await d.store.signInWithApple(t.idToken, t.rawNonce); };
+  const a = device('sync-a'), phone = device('sync-phone');
+  await a.store.start(); await a.store.signInWithCode(); await a.store.setName('Sync A'); await a.store.createGroup('Sync');
+  await until('A is in its group', () => a.store.groups.length === 1);
+  const uid = a.store.uid;
+  await a.store.connectApple(apple('apple-a'));
+  assert.ok(!a.store.anonymous && a.store.uid === uid);
+  await until('the group stays', () => a.store.groups.length === 1);
+  assert.equal(await a.store.loadName(), 'Sync A');
+  await phone.store.start(); await signIn(phone, 'apple-a');
+  assert.equal(phone.store.uid, uid, 'the iPhone signs in to the same account');
+
+  // That Apple ID already made an empty account (the iPhone signed in first): it's deleted, Apple is asked again.
+  const b = device('sync-b'), early = device('sync-early');
+  await b.store.start(); await b.store.signInWithCode();
+  await early.store.start(); await signIn(early, 'apple-b');
+  const buid = b.store.uid;
+  let asks = 0;
+  await b.store.connectApple(() => { asks += 1; return apple('apple-b')(); });
+  assert.ok(!b.store.anonymous && b.store.uid === buid && asks === 2);
+
+  // One with groups of its own is left alone.
+  const c = device('sync-c'), busy = device('sync-busy');
+  await busy.store.start(); await signIn(busy, 'apple-c'); await busy.store.setName('Busy'); await busy.store.createGroup('Busy');
+  await c.store.start(); await c.store.signInWithCode();
+  const cuid = c.store.uid;
+  await assert.rejects(c.store.connectApple(apple('apple-c')), (e) => e.code === 'appleInUse');
+  assert.ok(c.store.anonymous && c.store.uid === cuid);
+});
+
 test.after(() => setTimeout(() => process.exit(), 200));  // Firestore keeps the process open

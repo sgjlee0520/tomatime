@@ -3,7 +3,7 @@
 // No Electron here, so core.test.js can run it in plain Node against the local emulators.
 import { initializeApp } from '@firebase/app';
 import { initializeAuth, connectAuthEmulator, onAuthStateChanged, signInAnonymously, signInWithCredential,
-  OAuthProvider, signOut, deleteUser } from '@firebase/auth';
+  OAuthProvider, signOut, deleteUser, linkWithCredential, updateCurrentUser } from '@firebase/auth';
 import { getFirestore, connectFirestoreEmulator, doc, collection, query, where, onSnapshot, getDoc, getDocFromServer,
   getDocs, setDoc, updateDoc, deleteDoc, writeBatch, runTransaction, serverTimestamp, arrayUnion, arrayRemove,
   FieldPath, deleteField } from '@firebase/firestore';
@@ -125,6 +125,37 @@ export class GroupStore {
   }
 
   signOut() { return signOut(this.auth); }  // the state listener clears everything
+
+  // An invite-code account gets Sign in with Apple added to it (GroupStore.connectApple): the same uid, so the name,
+  // groups and minutes stay, and the person's iPhone and Watch sign in to it too. If that Apple ID already made an
+  // account with no groups (e.g. signed in on the iPhone first), that empty one is deleted and Apple is asked once
+  // more. One with groups of its own is left alone (appleInUse). apple(): { idToken, rawNonce } from Apple.
+  async connectApple(apple) {
+    const anon = this.auth.currentUser;
+    if (!anon?.isAnonymous) throw new GroupError('notSignedIn');
+    await this.#online();
+    const credential = async () => { const { idToken, rawNonce } = await apple(); return new OAuthProvider('apple.com').credential({ idToken, rawNonce }); };
+    const first = await credential();
+    try {
+      await withTimeout(() => linkWithCredential(anon, first));
+      return this.onChange();
+    } catch (e) {
+      if (e?.code !== 'auth/credential-already-in-use') throw e;
+      // Briefly that Apple account (to see its groups), then straight back: the code account can't be signed in to
+      // again, only kept as this User object.
+      const other = (await withTimeout(() => signInWithCredential(this.auth, OAuthProvider.credentialFromError(e) ?? first))).user;
+      const busy = await withTimeout(() => getDocs(query(collection(this.db, 'groups'), where('memberUIDs', 'array-contains', other.uid))))
+        .catch(() => null);
+      if (busy?.empty) await withTimeout(() => deleteUser(other)).catch(() => {});
+      await updateCurrentUser(this.auth, anon);
+      if (!busy?.empty) throw new GroupError('appleInUse');
+    }
+    const again = await credential();
+    const me = this.auth.currentUser;  // updateCurrentUser signed in a copy of `anon`: link that one
+    if (me?.uid !== anon.uid) throw new GroupError('notSignedIn');
+    await withTimeout(() => linkWithCredential(me, again));
+    this.onChange();
+  }
 
   // Code sign-ins only (GroupStore.deleteAccount, codeSignIn path): leaves every group, deletes the name and the
   // sign-in. An Apple account is deleted from the iPhone or Mac app, which also tells Apple.

@@ -22,10 +22,25 @@ h1 { font-size: 40px; font-weight: 700; margin: 0; }
 .buttons { display: flex; flex-direction: column; gap: 12px; align-items: center; }
 .buttons div { display: flex; gap: 16px; justify-content: center; }
 @media (max-width: 820px) { .buttons div { flex-wrap: wrap; } }
+/* The Cutesy Version (main.swift waterfall, bouncyLetters): a pink waterfall pours from the top of the screen and keeps
+   splashing droplets and little stars, "time is up!" falls in rainbow letters, and the card is pink. */
+body.cutesy #glow { background: linear-gradient(rgba(255, 214, 199, .65), rgba(255, 184, 214, .8)); opacity: 1;
+  animation: pour 1.6s ease-in; transform-origin: top; }
+@keyframes pour { from { transform: scaleY(0); } }
+body.cutesy #card { background: rgba(232, 107, 158, .95); border-radius: 40px; }
+body.cutesy .pill.go { background: #d9297a; }
+body.cutesy .pill.go:hover { background: #e8418e; }
+body.cutesy h1, #letters { font-family: "Chalkboard SE", "Comic Sans MS", "Segoe Print", cursive; font-weight: 700; }
+body.cutesy h1 { font-size: 34px; }
+#water { position: fixed; inset: 0; pointer-events: none; }
+#letters { position: fixed; left: 0; right: 0; display: flex; justify-content: center; gap: 2px; line-height: 1.2; pointer-events: none; }
+#letters span { white-space: pre; -webkit-text-stroke: .06em #fff; paint-order: stroke fill; text-shadow: 0 4px 6px rgba(0, 0, 0, .35); }
+@media (prefers-reduced-motion: reduce) { body.cutesy #glow { animation: none; } }
 </style>
 </head>
 <body class="overlay">
 <div id="glow"></div>
+<canvas id="water" hidden aria-hidden="true"></canvas>
 <div id="card" role="dialog" aria-labelledby="title">
   <svg width="110" height="110" viewBox="0 0 100 100" aria-hidden="true">
     <path id="body" d="M50 24c22 0 40 13 40 35 0 21-17 35-40 35S10 80 10 59c0-22 18-35 40-35z" stroke="#1b1b1b" stroke-width="3" stroke-linejoin="round"/>
@@ -42,9 +57,11 @@ h1 { font-size: 40px; font-weight: 700; margin: 0; }
     <p id="hint" class="hint">Press 1–9 for that many more minutes</p>
   </div>
 </div>
+<div id="letters" role="img" aria-label="time is up!" hidden></div>
 <script>
 const $ = (id) => document.getElementById(id);
-// { tierName, color, focused, today, inGroup, canExtend, groupBreak (minutes), exam: { title, sub, ok, leave?, done?, start? } }
+// { tierName, color, focused, today, inGroup, canExtend, groupBreak (minutes), exam: { title, sub, ok, leave?, done?, start? },
+//   cutesy (the Cutesy Version's look), shot (--shots: no waiting for the card) }
 const d = JSON.parse(new URLSearchParams(location.search).get('d')), exam = d.exam;
 $('body').setAttribute('fill', d.color);
 $('title').textContent = exam?.title ?? `${d.tierName} tomato done!`;
@@ -71,6 +88,70 @@ onkeydown = (e) => {
   if (e.key === 'Escape') pick(exam && !exam.leave ? ok : 'end');
   if (!exam && d.canExtend && /^[1-9]$/.test(e.key)) pick(`oneMore:${e.key}`);
 };
+
+// The Mac's spring (CASpringAnimation: stiffness 100, damping 9, mass 1, initial velocity -5), falling `drop` px to 0.
+function spring(drop) {
+  const frames = [];
+  let x = 1, v = 5, t = 0;  // x: share of the drop still to fall; v: per second, at first away from the resting place
+  for (; t < 3 && (t < 0.5 || Math.abs(x) > 0.0005 || Math.abs(v) > 0.005); t += 1 / 60) {
+    frames.push({ transform: `translateY(${(-x * drop).toFixed(1)}px)` });
+    for (let k = 0; k < 4; k++) { v += (-100 * x - 9 * v) / 240; x += v / 240; }
+  }
+  frames.push({ transform: 'translateY(0)' });
+  return [frames, t * 1000];
+}
+
+// Droplets and little stars that keep splashing down from above the top edge (the Mac's CAEmitterLayer).
+function waterfall() {
+  const c = $('water'), g = c.getContext('2d'), W = innerWidth, H = innerHeight, r = devicePixelRatio;
+  c.width = W * r; c.height = H * r; g.scale(r, r); c.hidden = false;
+  const kinds = [['#fff', 40, false], ['#ff99c7', 40, false], ['#ff2d55', 6, true], ['#ffcc00', 6, true]];
+  const life = H / 300 + 1, drops = [], spread = () => Math.random() * 2 - 1;
+  const star = (s) => {
+    g.beginPath();
+    for (let i = 0; i < 10; i++) { const a = i * Math.PI / 5 - Math.PI / 2, rad = i % 2 ? s / 5 : s / 2; g.lineTo(Math.cos(a) * rad, Math.sin(a) * rad); }
+    g.fill();
+  };
+  let before = performance.now();
+  const frame = (now) => {
+    const dt = Math.min(0.1, (now - before) / 1000);
+    before = now;
+    for (const [color, rate, isStar] of kinds) {
+      for (let n = rate * dt; n > 0; n--) {
+        if (n >= 1 || Math.random() < n) drops.push({ color, isStar, x: Math.random() * W, y: -20, v: 350 + spread() * 150,
+          size: 24 * (0.5 + spread() * 0.3), turn: 0, spin: isStar ? 2 + spread() * 3 : 0, age: 0 });
+      }
+    }
+    g.clearRect(0, 0, W, H);
+    for (let i = drops.length - 1; i >= 0; i--) {
+      const p = drops[i];
+      p.age += dt; p.v += 400 * dt; p.y += p.v * dt; p.turn += p.spin * dt;
+      if (p.age > life || p.y > H + 20) { drops.splice(i, 1); continue; }
+      g.save(); g.translate(p.x, p.y); g.rotate(p.turn); g.fillStyle = p.color;
+      if (p.isStar) star(p.size); else { g.beginPath(); g.arc(0, 0, p.size / 2, 0, 2 * Math.PI); g.fill(); }
+      g.restore();
+    }
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
+
+if (d.cutesy) {
+  document.body.classList.add('cutesy');
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches, box = $('letters');
+  const rainbow = ['#ff2d55', '#ff9500', '#ffcc00', '#34c759', '#30b0c7', '#af52de'], [frames, ms] = spring(innerHeight);
+  box.style.fontSize = `${Math.min(110, innerHeight * 0.11)}px`;
+  box.hidden = false;
+  [...'time is up!'].forEach((ch, i) => {  // each letter falls from the top of the screen and bounces into place
+    const s = box.appendChild(document.createElement('span'));
+    s.textContent = ch;
+    s.style.color = rainbow[i % rainbow.length];
+    if (!still) s.animate(frames, { duration: ms, delay: 250 + i * 90, fill: 'backwards' });
+  });
+  box.style.top = `${$('card').getBoundingClientRect().top - 24 - box.offsetHeight}px`;
+  if (!still && !d.shot) $('card').animate([{ opacity: 0 }, { opacity: 1 }], { duration: 600, delay: 2200, fill: 'backwards' });  // once the letters have landed
+  if (!still) waterfall();
+}
 </script>
 </body>
 </html>

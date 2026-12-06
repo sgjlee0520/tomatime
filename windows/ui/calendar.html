@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'">
+<title>Tomato Calendar</title>
+<link rel="stylesheet" href="style.css">
+<style>
+/* "Tomato intensity" (main.swift CalendarView): one month, each day shaded by its tomato minutes (one hue: faint = little,
+   deep = a lot). With groups, a tab per group shows everyone's minutes added up, and this week's ranking below;
+   click a day there for each person's time that day. */
+:root { --empty: rgba(0, 0, 0, .1); --red: 255 59 48; --pick: #0a84ff; }
+@media (prefers-color-scheme: dark) { :root { --empty: rgba(255, 255, 255, .1); --red: 255 69 58; } }
+body { width: 484px; padding: 20px; }
+#tabs { display: flex; justify-content: center; margin: 0 0 8px; }
+#tabs button { font-size: 13px; font-weight: 400; line-height: 1; padding: 6px 12px; margin-left: -1px; border: 1px solid var(--line); border-radius: 0;
+  background: var(--field); color: var(--ink); max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tabs button:first-child { border-radius: 7px 0 0 7px; }
+#tabs button:last-child { border-radius: 0 7px 7px 0; }
+#tabs button[aria-selected="true"] { background: var(--tomato); border-color: var(--tomato); color: #fff; }
+header { display: grid; grid-template-columns: 40px 1fr 40px; align-items: start; text-align: center; }
+.arrow { height: 28px; padding: 0; font-size: 20px; line-height: 1; }
+h1 { font-size: 18px; margin: 0; }
+#total { font-size: 12px; margin: 2px 0 0; }
+#week, #days { display: grid; grid-template-columns: repeat(7, 60px); gap: 4px; }
+#week { margin-top: 14px; font-size: 11px; color: var(--muted); text-align: center; }
+#days { grid-template-rows: repeat(6, 50px); margin-top: 6px; }
+.day { position: relative; border: 0; border-radius: 6px; padding: 0; font: inherit; color: var(--muted); }
+.day b { position: absolute; left: 6px; top: 4px; font-size: 11px; font-weight: 400; }
+.day span { position: absolute; inset: auto 0 6px; text-align: center; font-size: 12px; font-weight: 600; color: var(--ink); }
+.deep b, .deep span { color: #fff; }
+.today { box-shadow: inset 0 0 0 2px var(--ink); }
+.picked { box-shadow: inset 0 0 0 3px var(--pick); }
+.legend { text-align: center; font-size: 11px; margin: 12px 0 4px; }
+#legend { display: flex; justify-content: center; gap: 8px; }
+#legend span { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10px; color: var(--muted); }
+#legend i { width: 40px; height: 14px; border-radius: 4px; }
+#rank { width: 240px; margin: 20px auto 0; }
+h2 { font-size: 13px; font-weight: 600; text-align: center; margin: 0 0 4px; }
+#rows { list-style: none; margin: 0; padding: 0; }
+#rows li { display: flex; justify-content: space-between; font-size: 13px; line-height: 22px; white-space: pre; }
+#hint { font-size: 11px; text-align: center; margin: 6px 0 0; }
+</style>
+</head>
+<body>
+<div id="tabs" role="tablist" hidden></div>
+<header>
+  <button class="plain arrow" id="prev" aria-label="Previous month">‹</button>
+  <div><h1 id="title"></h1><p id="total"></p></div>
+  <button class="plain arrow" id="next" aria-label="Next month">›</button>
+</header>
+<div id="week" aria-hidden="true"></div>
+<div id="days"></div>
+<p class="legend">Tomato intensity (minutes per day)</p>
+<div id="legend" aria-hidden="true"></div>
+<section id="rank" hidden>
+  <h2 id="section"></h2>
+  <ol id="rows"></ol>
+  <p id="hint"></p>
+</section>
+<script>
+const $ = (id) => document.getElementById(id), make = (tag, text) => Object.assign(document.createElement(tag), text == null ? {} : { textContent: text });
+const hm = (m) => (m < 60 ? `${m}m` : m % 60 === 0 ? `${m / 60}h` : `${Math.floor(m / 60)}h ${m % 60}m`);
+const steps = [[0, '0'], [1, '1m'], [25, '25m'], [60, '1h'], [120, '2h'], [240, '4h+']], alphas = [0, 0.2, 0.4, 0.6, 0.8, 1];
+const level = (m) => steps.findLastIndex(([from]) => m >= from);
+const paint = (el, i) => { el.style.background = i === 0 ? 'var(--empty)' : `rgb(var(--red) / ${alphas[i]})`; };
+const thisMonth = () => new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+let month = thisMonth(), gid = null, picked = null, shown = '', asked = 0;
+
+for (const [i, [, label]] of steps.entries()) {  // the legend: the six shades and where each starts
+  const s = $('legend').appendChild(make('span'));
+  paint(s.appendChild(make('i')), i);
+  s.append(label);
+}
+
+async function draw() {
+  const ask = ++asked, y = month.getFullYear(), m = month.getMonth();
+  const v = await tomatime.invoke('calendar', { y, m, gid, picked });
+  if (ask !== asked) return;  // a newer one is on its way
+  if (v.gid !== gid) { gid = v.gid; picked = null; }  // its group is gone: back to Me
+  const key = JSON.stringify([y, m, gid, picked, v]);
+  if (key === shown) return;
+  shown = key;
+  const focus = document.activeElement?.dataset.key;
+
+  $('tabs').hidden = !v.tabs.length;
+  $('tabs').replaceChildren(...[{ id: null, name: 'Me' }, ...v.tabs].map((t) => {
+    const b = make('button', t.name);
+    Object.assign(b, { role: 'tab', ariaSelected: String(t.id === gid), title: t.name });
+    b.dataset.key = `tab:${t.id}`;
+    b.onclick = () => { gid = t.id; picked = null; draw(); };
+    return b;
+  }));
+  const sum = v.minutes.reduce((a, b) => a + b, 0);
+  $('title').textContent = month.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  $('total').textContent = gid ? `group total ${hm(sum)} this month` : `${hm(sum)} of tomatoes this month`;
+  $('week').replaceChildren(...[...Array(7)].map((_, c) =>  // 2 Jan 2000 was a Sunday
+    make('span', new Date(2000, 0, 2 + (c + v.firstWeekday) % 7).toLocaleDateString(undefined, { weekday: 'short' }))));
+
+  const offset = (new Date(y, m, 1).getDay() - v.firstWeekday + 7) % 7, now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  $('days').replaceChildren(...[...Array(offset)].map(() => make('span')), ...v.minutes.map((min, i) => {
+    const day = new Date(y, m, i + 1).getTime(), lv = level(min), el = make(gid ? 'button' : 'div');
+    el.className = `day${lv >= 3 ? ' deep' : ''}${day === today ? ' today' : ''}${day === picked ? ' picked' : ''}`;
+    paint(el, lv);
+    el.appendChild(make('b', String(i + 1)));
+    if (min > 0) el.appendChild(make('span', hm(min)));
+    el.ariaLabel = `${new Date(day).toLocaleDateString(undefined, { month: 'long', day: 'numeric' })}: ${min > 0 ? hm(min) : 'no tomato minutes'}`;
+    el.dataset.key = `day:${day}`;
+    if (!gid) el.role = 'img';
+    else {  // a group tab: click a day for each person's time that day; click it again for this week
+      el.ariaPressed = String(day === picked);
+      el.onclick = () => { picked = picked === day ? null : day; draw(); };
+    }
+    return el;
+  }));
+
+  $('rank').hidden = !gid;
+  $('section').textContent = picked == null ? 'This week'
+    : new Date(picked).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+  $('rows').replaceChildren(...v.rows.map((r, i) => {
+    const li = make('li', `${['🥇', '🥈', '🥉'][i] ?? `${i + 1}.`}  ${r.name}`);
+    li.appendChild(make('b', hm(r.minutes)));
+    return li;
+  }));
+  $('hint').textContent = picked == null ? "Click a day to see each person's time" : 'Click the day again for this week';
+  if (focus) document.querySelector(`[data-key="${focus}"]`)?.focus();
+  tomatime.invoke('calendar:fit', document.documentElement.offsetHeight);
+}
+
+const shift = (n) => { month = new Date(month.getFullYear(), month.getMonth() + n, 1); picked = null; draw(); };
+$('prev').onclick = () => shift(-1);
+$('next').onclick = () => shift(1);
+tomatime.on('refresh', draw);  // a tomato minute or a group's minutes came in
+tomatime.on('now', () => { month = thisMonth(); draw(); });
+draw();
+</script>
+</body>
+</html>

@@ -1,5 +1,6 @@
 // Tomatime for Windows: the tray icon, its menu, and the windows (welcome, small questions, the group countdown,
-// the red end screen). The timer and the group tomato: core.js. Firebase: store.js. Rules: rules.js.
+// the red end screen, the break countdown, the Tomato Calendar). The timer and the group tomato: core.js.
+// Firebase: store.js. Rules: rules.js.
 // Run: npm start [-- --emulator --fast]   (--emulator: the local Firebase emulators; --fast: a "minute" is a second)
 // --shots=<folder>: draw the icon, the menu and every window into files with sample people, show nothing, quit.
 // --emulator --fast --selftest: click through the real windows (kept hidden) against the emulators, then quit 0 or 1.
@@ -15,7 +16,7 @@ import { tomatoBitmap, iconText } from './icon.js';
 import { signInURL, waitForToken, newNonce } from './apple.js';
 import { tiers, maxFocusMinutes, maxGroupSize, GroupError, normalizeCode, clock, effectiveState, statusText,
   friendsFocusing, sessionMenu, weeklyRanking, nextTomato, examTomatoes, examText, examName, parseExamPlan, recommendedExamPlan,
-  joinableFriends, minutesLeft } from './rules.js';
+  joinableFriends, minutesLeft, groupDayMinutes, dayRanking, dayKey, wholeMinutes } from './rules.js';
 
 const here = import.meta.dirname, flag = (name) => process.argv.includes(name);
 const emulator = flag('--emulator'), fast = flag('--fast');
@@ -58,13 +59,16 @@ function jsonFile(name, { secret = false, delay = 3000 } = {}) {
 
 const ui = {
   render() {
-    if (!core || !tray) return;
+    if (!core) return;
+    rest(core.restCountdown());
+    tellAll(calendarWin ? [calendarWin] : [], 'refresh');  // keeps today's square live
+    if (!tray) return;
     const key = iconKey().join('|');
     if (key !== lastIcon) { lastIcon = key; tray.setImage(trayImage(...iconKey())); }
     tray.setToolTip(tip());
   },
-  sound: () => shell.beep(),  // ponytail: the system sound for both endings; own sounds if people ask
-  showDone(info) { ui.closeDone(); doneWins = overlays('done.html', info); },
+  sound: (kind) => playSound(kind),
+  showDone(info) { ui.closeDone(); doneWins = overlays('done.html', { ...info, cutesy: cutesy() }); },
   closeDone() { closeAll(doneWins); doneWins = []; },
   showCountdown(info) { closeAll(countdownWins); showing = info; countdownWins = overlays('countdown.html', info); },
   countdownNames: (joined, waiting) => tellAll(countdownWins, 'names', { joined, waiting }),
@@ -75,9 +79,33 @@ const ui = {
     if (!on && awake != null) { powerSaveBlocker.stop(awake); awake = null; }
   },
 };
-let doneWins = [], countdownWins = [], showing = null, awake = null;
+let doneWins = [], countdownWins = [], restWins = [], restAt = null, showing = null, awake = null, calendarWin = null;
 const closeAll = (wins) => wins.forEach((w) => !w.isDestroyed() && w.destroy());
 const tellAll = (wins, what, data) => wins.forEach((w) => !w.isDestroyed() && w.webContents.send('tomatime:' + what, data));
+// Two looks (main.swift): the War Room Version (big countdown numbers, the pulsing red screen) and the Cutesy Version
+// (no countdown numbers, a pink waterfall when time's up).
+const cutesy = () => settings.get('cutesy', false);
+
+// The last minute of a break that starts the next tomato (core.restCountdown): numbers on every display, no tint,
+// clicks pass through. Exam mode's break screen, if it's still up, makes way for them.
+function rest(r) {
+  if ((r?.endAt ?? null) === restAt) return;
+  closeAll(restWins);
+  restWins = [];
+  restAt = r?.endAt ?? null;
+  if (!r) return;
+  ui.closeDone();
+  restWins = screen.getAllDisplays().map((d) => overlay('rest.html', r, d.bounds, false, true));
+}
+
+// The Mac's sounds: Glass when a tomato ends, Hero when a break ends, Tink when a group tomato changes length.
+// ui/sound.html makes them (no sound files) in a hidden window that is gone a few seconds later.
+function playSound(kind) {
+  if (hidden) return;  // the tests stay quiet
+  const w = new BrowserWindow({ show: false, skipTaskbar: true, webPreferences: { backgroundThrottling: false } });
+  w.loadFile(page('sound.html'), { query: { k: kind } });
+  setTimeout(() => !w.isDestroyed() && w.destroy(), 4000);
+}
 
 // MARK: Tray
 
@@ -105,9 +133,11 @@ function menuTemplate() {
   const groups = groupsOn() ? [line, ...store.groups.map(groupLine), groupsItem()] : [];
   return [
     { label: core.todayText(), enabled: false },
+    item('Tomato Calendar…', showCalendar),
     ...groups,
     line,
     item(core.end == null ? 'Start' : 'Pause', () => core.toggle()),
+    { label: 'Start With a Break', submenu: [5, 10].map((m) => item(`${m} min break, then tomato`, () => core.startBreak(m, true))) },
     item('Reset', () => core.resetTapped()),
     line,
     ...tiers.map((t, i) => item(`${t.name} tomato · ${t.minutes} min`, () => core.pickTier(i),
@@ -118,9 +148,12 @@ function menuTemplate() {
       item(core.exam ? 'Stop Exam mode' : `Start · ${examText(core.examPlan)}`, () => core.examTapped()),
       item('Change the Plan…', editExam)] },
     line,
+    item('War Room Version', () => pickLook(false), { type: 'radio', checked: !cutesy() }),
+    item('Cutesy Version', () => pickLook(true), { type: 'radio', checked: cutesy() }),
     // Off by default: when a solo or Exam mode break ends, a "Break's over!" screen asks "Are you ready?" (core.tick).
     item("Time's Up Screen After Breaks Too", () => settings.set('breakScreen', !settings.get('breakScreen', false)),
       { type: 'checkbox', checked: settings.get('breakScreen', false) }),
+    line,
     item('Open at login', () => app.setLoginItemSettings({ openAtLogin: !app.getLoginItemSettings().openAtLogin }),
       { type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin, visible: app.isPackaged }),
     item('Quit', () => app.quit()),
@@ -191,6 +224,8 @@ function groupsItem() {
   const item = (label, click, more = {}) => ({ label, click, ...more });
   return { label: 'Groups', submenu: [
     ...(!store.signedIn && config?.appleClientId ? [item('Sign in with Apple…', () => groupTask(appleSignIn))] : []),
+    // An invite-code account: Sign in with Apple is added to it, so the person's iPhone and Watch can use it too.
+    ...(store.signedIn && store.anonymous && config?.appleClientId ? [item('Sign in with Apple to Sync Your iPhone…', connectApple)] : []),
     item('New Group…', newGroup),
     item('Join with Code…', joinWithCode),
     ...(store.signedIn ? [item(store.myName ? `Change My Name (${store.myName})…` : 'Set My Name…', changeName)] : []),
@@ -227,6 +262,11 @@ const confirm = async (message, detail, button) => (await dialog.showMessageBox(
 async function customTomato() {
   const m = await askMinutes('Custom tomato', core.custom?.minutes);
   if (m != null) core.customTomato(m);
+}
+
+function pickLook(on) {
+  settings.set('cutesy', on);
+  ui.render();  // the Cutesy Version has no break countdown numbers
 }
 
 // While the group tomato runs: its length, for everyone in it. On the group break: the next round's tomato.
@@ -326,20 +366,32 @@ const deleteData = () => groupTask(async () => {
   tell('Your Groups data is deleted.');
 });
 
-// Sign in with Apple in the person's own browser (apple.js). Afterwards this PC is one more device on their timer.
+// Sign in with Apple in the person's own browser (apple.js): { idToken, rawNonce }.
 let appleWait;
-async function appleSignIn() {
+async function appleToken() {
   appleWait?.cancel();
   const state = randomUUID(), rawNonce = newNonce(), wait = appleWait = waitForToken(state);
   try {
     await shell.openExternal(signInURL({ clientId: config.appleClientId, redirect: config.appleRedirect, port: await wait.ready, state, rawNonce }));
-    const idToken = await wait.token;
-    await store.signInWithApple(idToken, rawNonce);
+    return { idToken: await wait.token, rawNonce };
   } catch (e) {
     if (['cancelled', 'timeout', 'user_cancelled_authorize'].includes(e.message)) throw CANCEL;
-    throw e instanceof GroupError ? e : new GroupError('offline');
+    throw new GroupError('offline');
   }
 }
+
+// Afterwards this PC is one more device on their timer.
+async function appleSignIn() {
+  const { idToken, rawNonce } = await appleToken();
+  try { await store.signInWithApple(idToken, rawNonce); } catch (e) { throw e instanceof GroupError ? e : new GroupError('offline'); }
+}
+
+const connectApple = () => groupTask(async () => {
+  if (!await confirm('Sync with your iPhone', 'Sign in with Apple to use this account on your iPhone and Apple Watch too. '
+    + 'Your name, your groups and all your minutes stay as they are. Then sign in with the same Apple ID in Tomatime on your iPhone.', 'Continue')) return;
+  await store.connectApple(appleToken);
+  tell('Signed in with Apple', 'Now open Tomatime on your iPhone and tap Sign in with Apple.');
+});
 
 // MARK: Windows
 
@@ -380,11 +432,13 @@ async function askMinutes(title, value, button = 'Start') {
   return Number.isInteger(m) && m >= 1 && m <= maxFocusMinutes ? m : null;
 }
 
-// A see-through window over one whole display, above everything, for the countdown and the red end screen.
-function overlay(file, data, bounds, main) {
+// A see-through window over one whole display, above everything, for the countdowns and the red end screen.
+// through: clicks and the keyboard go to whatever is underneath (the break countdown: it's still your break).
+function overlay(file, data, bounds, main, through = false) {
   const w = new BrowserWindow({ ...bounds, frame: false, transparent: !shots, backgroundColor: shots ? '#3b6ea5' : '#00000000',
     resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true,
-    hasShadow: false, roundedCorners: false, show: false, webPreferences: { preload, backgroundThrottling: false } });
+    hasShadow: false, roundedCorners: false, show: false, focusable: !through, webPreferences: { preload, backgroundThrottling: false } });
+  if (through) w.setIgnoreMouseEvents(true);
   w.setAlwaysOnTop(true, 'screen-saver');
   w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
   w.loadFile(page(file), { query: { d: JSON.stringify({ ...data, quiet: !main }) } });
@@ -416,6 +470,41 @@ ipcMain.handle('tomatime:done', (_e, what) => {
     oneMore: () => core.oneMore(pick == null ? 1 : Number(pick)), end: () => core.resetTapped(), ok: () => ui.closeDone(),
     start: () => core.startFromBreakScreen(),
   })[name]?.();
+});
+
+// MARK: Tomato Calendar (main.swift CalendarView)
+
+function showCalendar() {
+  if (calendarWin) {  // already open: back to this month
+    calendarWin.webContents.send('tomatime:now');
+    if (!hidden) { calendarWin.show(); calendarWin.focus(); }
+    return calendarWin;
+  }
+  const w = calendarWin = new BrowserWindow({ width: 484, height: 560, useContentSize: true, resizable: false, maximizable: false,
+    fullscreenable: false, show: false, title: 'Tomato Calendar', icon: appIcon, webPreferences: { preload } });
+  w.removeMenu();
+  w.loadFile(page('calendar.html'));
+  w.on('closed', () => { if (calendarWin === w) calendarWin = null; });
+  return w;
+}
+
+// One month: each day's minutes (mine, or everyone's in the group added up) and on a group tab its ranking, for this
+// week or for the day clicked (`picked`, ms). A group that's gone falls back to Me (gid null).
+ipcMain.handle('tomatime:calendar', (_e, { y, m, gid, picked }) => {
+  const groups = groupsOn() ? store.groups : [], g = groups.find((x) => x.id === gid), tally = core.tally();
+  const days = [...Array(new Date(y, m + 1, 0).getDate())].map((_, i) => new Date(y, m, i + 1).getTime());
+  const you = g && { ...g, members: g.members.map((x) => (x.uid === store.uid ? { ...x, name: 'You' } : x)) };
+  return { tabs: groups.map((x) => ({ id: x.id, name: x.name })), gid: g?.id ?? null, firstWeekday: firstWeekday(),
+    minutes: g ? groupDayMinutes(g, days) : days.map((d) => wholeMinutes(tally[dayKey(d)] ?? 0)),
+    rows: !you ? [] : picked != null ? dayRanking(you, picked) : weeklyRanking(you, Date.now(), firstWeekday()) };
+});
+
+// As tall as what it shows (a group tab adds its ranking); shown once it has its size.
+ipcMain.handle('tomatime:calendar:fit', (_e, height) => {
+  const w = calendarWin;
+  if (!w || w.isDestroyed()) return;
+  w.setContentSize(484, Math.ceil(height));
+  if (!w.isVisible() && !hidden) { w.center(); w.show(); }
 });
 
 // MARK: Welcome (first run)
@@ -502,9 +591,11 @@ app.on('before-quit', (e) => {
 // MARK: --shots: the same drawing code with sample people, into files. Nothing appears on screen.
 
 function sample() {
-  const now = Date.now(), min = 60000, today = `${new Date().getFullYear()}-${new Date().getMonth() + 1}-${new Date().getDate()}`;
-  const person = (uid, name, status, secs) => ({ uid, name, joinedAt: now - 30 * 86400000, hasPass: true, status,
-    secondsByDevice: { d: { [today]: secs } } });
+  const now = Date.now(), min = 60000, day = 86400000;
+  // Today's seconds, and a few earlier days for the calendar.
+  const days = (secs) => Object.fromEntries([1, 0.5, 0, 1.5, 2, 0, 0.8].map((k, i) => [dayKey(now - i * 2 * day), secs * k]));
+  const person = (uid, name, status, secs) => ({ uid, name, joinedAt: now - 30 * day, hasPass: true, status,
+    secondsByDevice: { d: days(secs) } });
   const idle = { state: 'idle', tierName: '', minutes: 0, endsAt: null, sessionID: null };
   const g = { id: 'g1', name: 'Physics 115', ownerUID: 'me', memberUIDs: ['me', 'mina', 'alex'], unlocked: true, members: [
     person('me', 'Songgun', idle, 45 * 60),
@@ -526,11 +617,11 @@ async function takeShots(dir) {
     : `${'  '.repeat(depth)}${i.checked ? '✓ ' : ''}${i.label}${i.enabled === false ? '   (info)' : ''}${i.submenu ? '\n' + text(i.submenu, depth + 1) : ''}`))
     .filter((l) => l != null).join('\n');
   save('menu.txt', `${tip()}\n\n${text(menuTemplate())}\n`);
-  const shot = async (name, w, wait = 700) => {
+  const shot = async (name, w, wait = 700, keep = false) => {
     if (w.webContents.isLoading()) await new Promise((r) => w.webContents.once('did-finish-load', r));
     await sleep(wait);
     save(`${name}.png`, (await w.webContents.capturePage(undefined, { stayHidden: true })).toPNG());
-    w.destroy();
+    if (!keep) w.destroy();
   };
   const full = { x: 0, y: 0, width: 1280, height: 800 }, start = Date.now() + 8400;
   const names = { joined: ['Mina'], waiting: ['You', 'Alex'] }, title = 'Physics 115: Mina started a 🍅 Red tomato · 25 min';
@@ -546,8 +637,19 @@ async function takeShots(dir) {
   await shot('done-group', overlay('done.html', { tierName: 'Golden', color: '#ffc21a', focused: 45, today: '90 tomato minutes today', inGroup: true, canExtend: true, groupBreak: 10 }, full, true));
   await shot('done-exam', overlay('done.html', { tierName: 'Golden', color: '#ffc21a', focused: 45, today: '', inGroup: false, canExtend: true, groupBreak: 10,
     exam: { title: 'Tomato 3 of 4 done!', sub: '20 min break, then a 45 min tomato.\nLeave your desk and walk, outside if you can. Phone stays in your pocket.', ok: 'OK', leave: 'Leave Exam mode' } }, full, true));
+  const breakOver = { title: "Break's over!", sub: 'Are you ready for a Red tomato?', ok: 'Yes', leave: 'Not now', start: true };
   await shot('done-break-over', overlay('done.html', { tierName: 'Red', color: '#e63326', focused: 25, today: '', inGroup: false, canExtend: true,
-    exam: { title: "Break's over!", sub: 'Are you ready for a Red tomato?', ok: 'Yes', leave: 'Not now', start: true } }, full, true));
+    exam: breakOver }, full, true));
+  await shot('done-cutesy', overlay('done.html', { tierName: 'Red', color: '#e63326', focused: 25, today: '70 tomato minutes today', inGroup: false,
+    canExtend: true, cutesy: true, shot: true }, full, true), 2800);
+  await shot('done-cutesy-break-over', overlay('done.html', { tierName: 'Red', color: '#e63326', focused: 25, today: '', inGroup: false, canExtend: true,
+    exam: breakOver, cutesy: true, shot: true }, full, true), 2800);
+  await shot('break-countdown', overlay('rest.html', { endAt: Date.now() + 20500, last: 1 }, full, false, true), 300);
+  settings.set(core.statsKey, sample().groups[0].members[0].secondsByDevice.d);  // my own month
+  const cal = showCalendar();
+  await shot('calendar-me', cal, 900, true);
+  await cal.webContents.executeJavaScript(`document.querySelectorAll('#tabs button')[1].click()`);
+  await shot('calendar-group', cal, 700);
   app.exit(0);
 }
 
@@ -594,7 +696,8 @@ async function selfTest() {
   await until('the owner sees the PC in the group', () => owner.groups[0]?.members.map((m) => m.name).join() === 'Owner,Windows PC');
   await until('menu shows the group, its people and Start group tomato', () => {
     const all = lines(menuTemplate());
-    return ['👥 Self Test · 2 members', '💤 Windows PC (you) · 0 min today', 'Start group tomato', `Copy invite code (${code})`, 'Delete My Data…'].every((l) => all.includes(l));
+    return ['👥 Self Test · 2 members', '💤 Windows PC (you) · 0 min today', 'Start group tomato', `Copy invite code (${code})`, 'Delete My Data…',
+      ...(config?.appleClientId ? ['Sign in with Apple to Sync Your iPhone…'] : [])].every((l) => all.includes(l));
   });
 
   const typed = customTomato();
@@ -649,9 +752,41 @@ async function selfTest() {
   owner.publish({ state: 'focus', tierName: 'Golden', minutes: 45, endsAt, sessionID: null });
   await until('the menu offers Join Owner', () => !!menuItem('Join Owner ('));
   menuItem('Join Owner (').click();
-  await until('joined: my tomato ends with hers', () => core.end != null && Math.abs(core.end - endsAt) < 50 && core.group.gid == null);
+  await until('joined: my tomato ends with theirs', () => core.end != null && Math.abs(core.end - endsAt) < 50 && core.group.gid == null);
   await until('the Join line goes away', () => !menuItem('Join Owner ('));
   core.resetTapped();
+
+  // Start With a Break: the last minute of a break that starts a tomato counts down, in the War Room Version only.
+  menuItem('10 min break, then tomato').click();  // 10 seconds here
+  await until('Start With a Break: a 10 min break, then a tomato', () => core.onBreak && core.autoNext && core.breakMinutes === 10);
+  await until('its last minute counts down on every display', async () => restWins.length === screen.getAllDisplays().length
+    && /^([1-9]|10)$/.test(await js(restWins[0], `document.getElementById('n').textContent`)));
+  await snap('6c-break-countdown');
+  menuItem('Cutesy Version').click();
+  await until('the Cutesy Version has no countdown numbers', () => cutesy() && restWins.length === 0 && menuItem('Cutesy Version').checked);
+  core.resetTapped();
+  core.customTomato(1);
+  await until('Cutesy: time is up with the pink look and falling letters', () => doneWins.length > 0 && js(doneWins[0],
+    `document.body.classList.contains('cutesy') && document.getElementById('letters').textContent === 'time is up!'`));
+  if (snaps) await sleep(2500);  // the letters land, then the card arrives
+  await snap('6d-cutesy');
+  await click(doneWins[0], '[data-pick="end"]');
+  await until('End session closes it', () => doneWins.length === 0 && core.end == null);
+  menuItem('War Room Version').click();
+  await until('back to the War Room Version', () => !cutesy());
+
+  // Tomato Calendar: my month, then the group's tab with this week's ranking; a day clicked shows that day's.
+  menuItem('Tomato Calendar…').click();
+  await until('the calendar opens on my month', () => !!calendarWin && js(calendarWin,
+    `document.getElementById('total').textContent.endsWith('of tomatoes this month') && document.querySelectorAll('#days .day').length >= 28`));
+  await js(calendarWin, `[...document.querySelectorAll('#tabs button')].find((b) => b.textContent === 'Self Test').click()`);
+  await until('the group tab ranks this week', () => js(calendarWin, `document.getElementById('section').textContent === 'This week'
+    && ['You', 'Owner'].every((n) => document.getElementById('rows').textContent.includes(n))`));
+  await js(calendarWin, `document.querySelector('#days .today').click()`);
+  await until('a clicked day shows that day', () => js(calendarWin,
+    `document.getElementById('section').textContent !== 'This week' && document.querySelector('#days .picked') != null`));
+  await snap('8-calendar');
+  calendarWin.close();
   if (tray) { ui.render(); ok(`tray icon is up: "${tip()}"`); await snap('7-desktop-after'); }
   console.log('SELFTEST PASSED');
   app.exit(0);

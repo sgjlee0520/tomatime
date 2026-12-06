@@ -11,6 +11,8 @@ export const tomatoText = (name, minutes) =>
   (name.endsWith('-min') ? `${Math.floor(minutes)} min tomato` : `${name} tomato · ${Math.floor(minutes)} min`);
 
 const after = (at, f) => setTimeout(f, Math.max(0, at - Date.now()));
+// How long the end-of-break countdown runs (Groups/Countdown.swift restCountdownSeconds).
+export const restCountdownSeconds = 60;
 
 export class Core {
   onBreak = false;
@@ -225,6 +227,16 @@ export class Core {
   startFromBreakScreen() {  // "Yes" on the break-over screen
     this.ui.closeDone();
     if (this.end == null) this.run(this.left);
+  }
+
+  // The last minute of a break that starts the next tomato counts down on screen, War Room Version only
+  // (main.swift updateRestCountdown): { endAt, last } or null. `last`: 1 solo; 11 in a group break, where the
+  // group's own 10-second countdown takes over.
+  restCountdown() {
+    const last = this.group.gid != null ? countdownSeconds + 1 : 1, left = (this.end - Date.now()) / 1000;
+    const on = !this.settings.get('cutesy', false) && this.onBreak && (this.autoNext || this.group.gid != null) && this.end != null
+      && left <= restCountdownSeconds && left > last - 1;
+    return on ? { endAt: this.end, last } : null;
   }
 
   render() {
