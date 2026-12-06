@@ -499,12 +499,15 @@ ipcMain.handle('tomatime:calendar', (_e, { y, m, gid, picked }) => {
     rows: !you ? [] : picked != null ? dayRanking(you, picked) : weeklyRanking(you, Date.now(), firstWeekday()) };
 });
 
-// As tall as what it shows (a group tab adds its ranking); shown once it has its size.
+// As tall as what it shows (a group tab adds its ranking); shown once it has its size. Growing, it moves up rather
+// than go under the taskbar.
 ipcMain.handle('tomatime:calendar:fit', (_e, height) => {
   const w = calendarWin;
   if (!w || w.isDestroyed()) return;
   w.setContentSize(484, Math.ceil(height));
   if (!w.isVisible() && !hidden) { w.center(); w.show(); }
+  const b = w.getBounds(), area = screen.getDisplayMatching(b).workArea;
+  if (b.y + b.height > area.y + area.height) w.setPosition(b.x, Math.max(area.y, area.y + area.height - b.height));
 });
 
 // MARK: Welcome (first run)
@@ -785,6 +788,10 @@ async function selfTest() {
   await js(calendarWin, `document.querySelector('#days .today').click()`);
   await until('a clicked day shows that day', () => js(calendarWin,
     `document.getElementById('section').textContent !== 'This week' && document.querySelector('#days .picked') != null`));
+  await until('the calendar stays above the taskbar', () => {
+    const b = calendarWin.getBounds(), area = screen.getDisplayMatching(b).workArea;
+    return b.y + b.height <= area.y + area.height || b.y === area.y;
+  });
   await snap('8-calendar');
   calendarWin.close();
   if (tray) { ui.render(); ok(`tray icon is up: "${tip()}"`); await snap('7-desktop-after'); }
